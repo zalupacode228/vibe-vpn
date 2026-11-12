@@ -185,10 +185,6 @@ function detectNodeCountry(node) {
     }
   }
 
-  if (server.includes('example')) {
-    return 'DE';
-  }
-
   return 'VPN';
 }
 
