@@ -73,9 +73,22 @@ type CustomList struct {
 	Enabled     bool     `json:"enabled"`
 	Domains     []string `json:"domains,omitempty"`
 	IPs         []string `json:"ips,omitempty"`
+	// User-added rules on top of a URL list; kept across refresh. Lists without URL keep everything in Domains/IPs.
+	ManualDomains []string `json:"manual_domains,omitempty"`
+	ManualIPs     []string `json:"manual_ips,omitempty"`
 	Count       int      `json:"count"`
 	LastUpdated string   `json:"last_updated,omitempty"`
 	UpdatedAt   string   `json:"updated_at,omitempty"`
+}
+
+// AllDomains returns downloaded + manual domains.
+func (c CustomList) AllDomains() []string {
+	return append(append([]string{}, c.Domains...), c.ManualDomains...)
+}
+
+// AllIPs returns downloaded + manual IP/CIDR rules.
+func (c CustomList) AllIPs() []string {
+	return append(append([]string{}, c.IPs...), c.ManualIPs...)
 }
 
 type AppRule struct {

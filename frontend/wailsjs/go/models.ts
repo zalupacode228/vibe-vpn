@@ -1,3 +1,22 @@
+export namespace main {
+	
+	export class FileResult {
+	    content: string;
+	    file_name: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new FileResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.content = source["content"];
+	        this.file_name = source["file_name"];
+	    }
+	}
+
+}
+
 export namespace models {
 	
 	export class AppRule {
@@ -92,6 +111,9 @@ export namespace models {
 	    outbound?: string;
 	    enabled: boolean;
 	    domains?: string[];
+	    ips?: string[];
+	    manual_domains?: string[];
+	    manual_ips?: string[];
 	    count: number;
 	    last_updated?: string;
 	    updated_at?: string;
@@ -110,6 +132,9 @@ export namespace models {
 	        this.outbound = source["outbound"];
 	        this.enabled = source["enabled"];
 	        this.domains = source["domains"];
+	        this.ips = source["ips"];
+	        this.manual_domains = source["manual_domains"];
+	        this.manual_ips = source["manual_ips"];
 	        this.count = source["count"];
 	        this.last_updated = source["last_updated"];
 	        this.updated_at = source["updated_at"];
@@ -136,6 +161,11 @@ export namespace models {
 	    host?: string;
 	    service_name?: string;
 	    network?: string;
+	    mode?: string;
+	    encryption?: string;
+	    insecure?: boolean;
+	    obfs?: string;
+	    obfs_password?: string;
 	    subscription_id?: string;
 	    subscription_name?: string;
 	    ping: number;
@@ -145,6 +175,19 @@ export namespace models {
 	    local_address?: string;
 	    reserved?: number[];
 	    raw_outbound?: Record<string, any>;
+	    awg?: Record<string, any>;
+	    jc?: number;
+	    jmin?: number;
+	    jmax?: number;
+	    s1?: number;
+	    s2?: number;
+	    s3?: number;
+	    s4?: number;
+	    h1?: number;
+	    h2?: number;
+	    h3?: number;
+	    h4?: number;
+	    i1?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Node(source);
@@ -172,6 +215,11 @@ export namespace models {
 	        this.host = source["host"];
 	        this.service_name = source["service_name"];
 	        this.network = source["network"];
+	        this.mode = source["mode"];
+	        this.encryption = source["encryption"];
+	        this.insecure = source["insecure"];
+	        this.obfs = source["obfs"];
+	        this.obfs_password = source["obfs_password"];
 	        this.subscription_id = source["subscription_id"];
 	        this.subscription_name = source["subscription_name"];
 	        this.ping = source["ping"];
@@ -181,6 +229,19 @@ export namespace models {
 	        this.local_address = source["local_address"];
 	        this.reserved = source["reserved"];
 	        this.raw_outbound = source["raw_outbound"];
+	        this.awg = source["awg"];
+	        this.jc = source["jc"];
+	        this.jmin = source["jmin"];
+	        this.jmax = source["jmax"];
+	        this.s1 = source["s1"];
+	        this.s2 = source["s2"];
+	        this.s3 = source["s3"];
+	        this.s4 = source["s4"];
+	        this.h1 = source["h1"];
+	        this.h2 = source["h2"];
+	        this.h3 = source["h3"];
+	        this.h4 = source["h4"];
+	        this.i1 = source["i1"];
 	    }
 	}
 	export class ProcessInfo {
@@ -188,6 +249,7 @@ export namespace models {
 	    path: string;
 	    category: string;
 	    enabled: boolean;
+	    icon?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new ProcessInfo(source);
@@ -199,9 +261,11 @@ export namespace models {
 	        this.path = source["path"];
 	        this.category = source["category"];
 	        this.enabled = source["enabled"];
+	        this.icon = source["icon"];
 	    }
 	}
 	export class Settings {
+	    language?: string;
 	    split_mode: string;
 	    active_node_id?: string;
 	    privacy_blur: boolean;
@@ -211,10 +275,17 @@ export namespace models {
 	    bypass_lan: boolean;
 	    bypass_ru: boolean;
 	    adblock: boolean;
+	    custom_lists?: CustomList[];
 	    mtu?: number;
 	    tun_mtu?: number;
 	    remote_dns?: string;
 	    direct_dns?: string;
+	    user_agent?: string;
+	    hwid?: string;
+	    auto_update_subs: boolean;
+	    auto_update_interval_hours?: number;
+	    kill_switch: boolean;
+	    warp_detour: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -222,6 +293,7 @@ export namespace models {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.language = source["language"];
 	        this.split_mode = source["split_mode"];
 	        this.active_node_id = source["active_node_id"];
 	        this.privacy_blur = source["privacy_blur"];
@@ -231,11 +303,36 @@ export namespace models {
 	        this.bypass_lan = source["bypass_lan"];
 	        this.bypass_ru = source["bypass_ru"];
 	        this.adblock = source["adblock"];
+	        this.custom_lists = this.convertValues(source["custom_lists"], CustomList);
 	        this.mtu = source["mtu"];
 	        this.tun_mtu = source["tun_mtu"];
 	        this.remote_dns = source["remote_dns"];
 	        this.direct_dns = source["direct_dns"];
+	        this.user_agent = source["user_agent"];
+	        this.hwid = source["hwid"];
+	        this.auto_update_subs = source["auto_update_subs"];
+	        this.auto_update_interval_hours = source["auto_update_interval_hours"];
+	        this.kill_switch = source["kill_switch"];
+	        this.warp_detour = source["warp_detour"];
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class Subscription {
 	    id: string;
@@ -243,6 +340,11 @@ export namespace models {
 	    url: string;
 	    updated_at: string;
 	    count: number;
+	    upload: number;
+	    download: number;
+	    total: number;
+	    expire: number;
+	    has_userinfo: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Subscription(source);
@@ -255,6 +357,11 @@ export namespace models {
 	        this.url = source["url"];
 	        this.updated_at = source["updated_at"];
 	        this.count = source["count"];
+	        this.upload = source["upload"];
+	        this.download = source["download"];
+	        this.total = source["total"];
+	        this.expire = source["expire"];
+	        this.has_userinfo = source["has_userinfo"];
 	    }
 	}
 	export class TrafficStats {
@@ -283,6 +390,30 @@ export namespace models {
 	        this.ip = source["ip"];
 	        this.node_name = source["node_name"];
 	        this.mode = source["mode"];
+	    }
+	}
+	export class UpdateInfo {
+	    available: boolean;
+	    current_version: string;
+	    latest_version: string;
+	    release_notes: string;
+	    download_url: string;
+	    asset_size: number;
+	    published_at: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new UpdateInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.available = source["available"];
+	        this.current_version = source["current_version"];
+	        this.latest_version = source["latest_version"];
+	        this.release_notes = source["release_notes"];
+	        this.download_url = source["download_url"];
+	        this.asset_size = source["asset_size"];
+	        this.published_at = source["published_at"];
 	    }
 	}
 

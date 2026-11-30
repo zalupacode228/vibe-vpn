@@ -457,17 +457,17 @@ func (b *ConfigBuilder) GenerateConfig(
 			if cl.Action == "direct" {
 				targetOut = "direct"
 			}
-			if len(cl.Domains) > 0 {
+			if domains := cl.AllDomains(); len(domains) > 0 {
 				routeRules = append(routeRules, map[string]interface{}{
 					"action":        "route",
-					"domain_suffix": cl.Domains,
+					"domain_suffix": domains,
 					"outbound":      targetOut,
 				})
 			}
-			if len(cl.IPs) > 0 {
+			if ips := cl.AllIPs(); len(ips) > 0 {
 				routeRules = append(routeRules, map[string]interface{}{
 					"action":   "route",
-					"ip_cidr":  cl.IPs,
+					"ip_cidr":  ips,
 					"outbound": targetOut,
 				})
 			}
@@ -581,9 +581,9 @@ func (b *ConfigBuilder) GenerateConfig(
 		})
 	}
 	for _, cl := range settings.CustomLists {
-		if cl.Enabled && cl.Action == "direct" && len(cl.Domains) > 0 {
+		if domains := cl.AllDomains(); cl.Enabled && cl.Action == "direct" && len(domains) > 0 {
 			dnsRules = append(dnsRules, map[string]interface{}{
-				"domain_suffix": cl.Domains,
+				"domain_suffix": domains,
 				"server":        "direct-dns",
 			})
 		}

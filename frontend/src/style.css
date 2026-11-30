@@ -3103,19 +3103,44 @@ body {
   color: var(--on-surface);
 }
 
-.update-notes-box::-webkit-scrollbar {
+.update-notes-box::-webkit-scrollbar,
+.geo-edit-scroll::-webkit-scrollbar {
   width: 5px;
 }
-.update-notes-box::-webkit-scrollbar-track {
+.update-notes-box::-webkit-scrollbar-track,
+.geo-edit-scroll::-webkit-scrollbar-track {
   background: rgba(0, 0, 0, 0.3);
   border-radius: 4px;
 }
-.update-notes-box::-webkit-scrollbar-thumb {
+.update-notes-box::-webkit-scrollbar-thumb,
+.geo-edit-scroll::-webkit-scrollbar-thumb {
   background: rgba(208, 188, 255, 0.25);
   border-radius: 4px;
 }
-.update-notes-box::-webkit-scrollbar-thumb:hover {
+.update-notes-box::-webkit-scrollbar-thumb:hover,
+.geo-edit-scroll::-webkit-scrollbar-thumb:hover {
   background: rgba(208, 188, 255, 0.45);
+}
+
+/* Edit-list modal: fixed height so expanding the source block doesn't move the window */
+#modal-edit-geo-list .modal-card {
+  height: min(640px, calc(100vh - 24px));
+}
+#modal-edit-geo-list .modal-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  /* push the outer scrollbar into the card padding, away from inner scrollbars */
+  margin-right: -14px;
+  padding-right: 12px;
+}
+/* Rules textarea fills the free space instead of a laggy manual resize handle */
+#modal-edit-geo-list .modal-form-section,
+#modal-edit-geo-list .geo-rules-group {
+  flex: 1 0 auto;
+}
+#input-edit-geo-content {
+  flex: 1 0 140px;
 }
 
 .update-notes-list {

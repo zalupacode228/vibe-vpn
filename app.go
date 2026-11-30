@@ -871,33 +871,7 @@ func (a *App) AddCustomList(name string, urlStr string, action string) (*models.
 		urlStr = cleanPath
 	}
 
-	lines := strings.Split(string(bodyBytes), "\n")
-	var domains []string
-	var ips []string
-	for _, l := range lines {
-		l = strings.TrimSpace(l)
-		if l == "" || strings.HasPrefix(l, "#") || strings.HasPrefix(l, "//") {
-			continue
-		}
-		l = strings.TrimPrefix(l, "domain:")
-		l = strings.TrimPrefix(l, "full:")
-		l = strings.TrimPrefix(l, "regexp:")
-		if l == "" {
-			continue
-		}
-
-		if _, _, err := net.ParseCIDR(l); err == nil {
-			ips = append(ips, l)
-		} else if parsedIP := net.ParseIP(l); parsedIP != nil {
-			if parsedIP.To4() != nil {
-				ips = append(ips, l+"/32")
-			} else {
-				ips = append(ips, l+"/128")
-			}
-		} else {
-			domains = append(domains, l)
-		}
-	}
+	domains, ips := parseListLines(string(bodyBytes))
 
 	listID := fmt.Sprintf("list-%d", time.Now().UnixMilli())
 	newItem := models.CustomList{
@@ -926,6 +900,9 @@ func (a *App) RefreshAllCustomLists() (int, error) {
 	updatedCount := 0
 
 	for i := range lists {
+		if lists[i].URL == "" {
+			continue // manual list: nothing to download
+		}
 		var bodyBytes []byte
 		if strings.HasPrefix(lists[i].URL, "http://") || strings.HasPrefix(lists[i].URL, "https://") {
 			resp, err := client.Get(lists[i].URL)
@@ -951,44 +928,138 @@ func (a *App) RefreshAllCustomLists() (int, error) {
 			bodyBytes = data
 		}
 
-		lines := strings.Split(string(bodyBytes), "\n")
-		var domains []string
-		var ips []string
-		for _, l := range lines {
-			l = strings.TrimSpace(l)
-			if l == "" || strings.HasPrefix(l, "#") || strings.HasPrefix(l, "//") {
-				continue
-			}
-			l = strings.TrimPrefix(l, "domain:")
-			l = strings.TrimPrefix(l, "full:")
-			l = strings.TrimPrefix(l, "regexp:")
-			if l == "" {
-				continue
-			}
-
-			if _, _, err := net.ParseCIDR(l); err == nil {
-				ips = append(ips, l)
-			} else if parsedIP := net.ParseIP(l); parsedIP != nil {
-				if parsedIP.To4() != nil {
-					ips = append(ips, l+"/32")
-				} else {
-					ips = append(ips, l+"/128")
-				}
-			} else {
-				domains = append(domains, l)
-			}
-		}
+		domains, ips := parseListLines(string(bodyBytes))
 
 		if len(domains) > 0 || len(ips) > 0 {
 			lists[i].Domains = domains
 			lists[i].IPs = ips
-			lists[i].Count = len(domains) + len(ips)
+			lists[i].Count = len(lists[i].AllDomains()) + len(lists[i].AllIPs())
 			lists[i].LastUpdated = time.Now().Format("02.01 15:04")
 			updatedCount++
 		}
 	}
 	_ = a.storage.SaveCustomLists(lists)
 	return updatedCount, nil
+}
+
+// parseListLines parses one rule per line: domains (domain:/full:/regexp: prefixes stripped),
+// CIDRs, single IPs (-> /32 or /128). Skips blanks, # and // comments, and duplicates.
+func parseListLines(text string) (domains, ips []string) {
+	seen := map[string]bool{}
+	for _, l := range strings.Split(text, "\n") {
+		l = strings.TrimSpace(l)
+		if l == "" || strings.HasPrefix(l, "#") || strings.HasPrefix(l, "//") {
+			continue
+		}
+		l = strings.TrimPrefix(l, "domain:")
+		l = strings.TrimPrefix(l, "full:")
+		l = strings.TrimPrefix(l, "regexp:")
+		if l == "" {
+			continue
+		}
+
+		isIP := true
+		if _, _, err := net.ParseCIDR(l); err == nil {
+			// keep CIDR as is
+		} else if parsedIP := net.ParseIP(l); parsedIP != nil {
+			if parsedIP.To4() != nil {
+				l += "/32"
+			} else {
+				l += "/128"
+			}
+		} else {
+			isIP = false
+		}
+		if seen[l] {
+			continue
+		}
+		seen[l] = true
+		if isIP {
+			ips = append(ips, l)
+		} else {
+			domains = append(domains, l)
+		}
+	}
+	return domains, ips
+}
+
+func validateListInput(name, action string) (string, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", fmt.Errorf("название списка не может быть пустым")
+	}
+	if action != "proxy" && action != "direct" {
+		return "", fmt.Errorf("недопустимое действие: %q", action)
+	}
+	return name, nil
+}
+
+// restartVPNIfRunning re-applies the config the same way other routing toggles do.
+func (a *App) restartVPNIfRunning() {
+	if a.controller.IsRunning() {
+		_, _, _ = a.ToggleVPN(false)
+		time.Sleep(200 * time.Millisecond)
+		_, _, _ = a.ToggleVPN(true)
+	}
+}
+
+// UpdateCustomList replaces a list's name, action and rules. For lists with a URL,
+// content is the user's manual part only; the downloaded part is left untouched.
+func (a *App) UpdateCustomList(id, name, action, content string) (*models.CustomList, error) {
+	name, err := validateListInput(name, action)
+	if err != nil {
+		return nil, err
+	}
+	lists := a.storage.LoadCustomLists()
+	for i := range lists {
+		if lists[i].ID != id {
+			continue
+		}
+		cl := &lists[i]
+		domains, ips := parseListLines(content)
+		cl.Name, cl.Action = name, action
+		if cl.URL == "" {
+			cl.Domains, cl.IPs = domains, ips
+		} else {
+			cl.ManualDomains, cl.ManualIPs = domains, ips
+		}
+		cl.Count = len(cl.AllDomains()) + len(cl.AllIPs())
+		cl.LastUpdated = time.Now().Format("02.01 15:04")
+		if err := a.storage.SaveCustomLists(lists); err != nil {
+			return nil, err
+		}
+		updated := *cl
+		if updated.Enabled {
+			go a.restartVPNIfRunning() // async: restart takes seconds, don't block the Save button
+		}
+		return &updated, nil
+	}
+	return nil, fmt.Errorf("список не найден")
+}
+
+// CreateManualList creates a list typed by the user, with no URL source.
+func (a *App) CreateManualList(name, action, content string) (*models.CustomList, error) {
+	name, err := validateListInput(name, action)
+	if err != nil {
+		return nil, err
+	}
+	domains, ips := parseListLines(content)
+	newItem := models.CustomList{
+		ID:          fmt.Sprintf("list-%d", time.Now().UnixMilli()),
+		Name:        name,
+		Action:      action,
+		Enabled:     true,
+		Domains:     domains,
+		IPs:         ips,
+		Count:       len(domains) + len(ips),
+		LastUpdated: time.Now().Format("02.01 15:04"),
+	}
+	lists := append(a.storage.LoadCustomLists(), newItem)
+	if err := a.storage.SaveCustomLists(lists); err != nil {
+		return nil, err
+	}
+	go a.restartVPNIfRunning() // async: restart takes seconds, don't block the Save button
+	return &newItem, nil
 }
 
 func (a *App) ToggleCustomList(id string, enabled bool) error {

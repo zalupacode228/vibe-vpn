@@ -22,6 +22,22 @@ export function AddSubscription(arg1, arg2) {
   return window['go']['main']['App']['AddSubscription'](arg1, arg2);
 }
 
+export function CheckUpdate() {
+  return window['go']['main']['App']['CheckUpdate']();
+}
+
+export function CheckVPNConflicts() {
+  return window['go']['main']['App']['CheckVPNConflicts']();
+}
+
+export function ClearCoreLogs() {
+  return window['go']['main']['App']['ClearCoreLogs']();
+}
+
+export function CreateManualList(arg1, arg2, arg3) {
+  return window['go']['main']['App']['CreateManualList'](arg1, arg2, arg3);
+}
+
 export function DeleteCustomList(arg1) {
   return window['go']['main']['App']['DeleteCustomList'](arg1);
 }
@@ -32,6 +48,18 @@ export function DeleteNode(arg1) {
 
 export function DeleteSubscription(arg1) {
   return window['go']['main']['App']['DeleteSubscription'](arg1);
+}
+
+export function DownloadAndApplyUpdate(arg1) {
+  return window['go']['main']['App']['DownloadAndApplyUpdate'](arg1);
+}
+
+export function ExportProfile() {
+  return window['go']['main']['App']['ExportProfile']();
+}
+
+export function GenerateRandomHWID() {
+  return window['go']['main']['App']['GenerateRandomHWID']();
 }
 
 export function GenerateWarp(arg1) {
@@ -46,12 +74,24 @@ export function GetAppRules() {
   return window['go']['main']['App']['GetAppRules']();
 }
 
+export function GetAppVersion() {
+  return window['go']['main']['App']['GetAppVersion']();
+}
+
 export function GetConnections() {
   return window['go']['main']['App']['GetConnections']();
 }
 
+export function GetCoreLogs(arg1) {
+  return window['go']['main']['App']['GetCoreLogs'](arg1);
+}
+
 export function GetCustomLists() {
   return window['go']['main']['App']['GetCustomLists']();
+}
+
+export function GetDefaultHWID() {
+  return window['go']['main']['App']['GetDefaultHWID']();
 }
 
 export function GetNodes() {
@@ -66,16 +106,32 @@ export function GetSettings() {
   return window['go']['main']['App']['GetSettings']();
 }
 
-export function GetSystemLanguage() {
-  return window['go']['main']['App']['GetSystemLanguage']();
-}
-
 export function GetSubscriptions() {
   return window['go']['main']['App']['GetSubscriptions']();
 }
 
+export function GetSystemLanguage() {
+  return window['go']['main']['App']['GetSystemLanguage']();
+}
+
 export function GetTrafficStats() {
   return window['go']['main']['App']['GetTrafficStats']();
+}
+
+export function ImportProfile() {
+  return window['go']['main']['App']['ImportProfile']();
+}
+
+export function ImportWarpConfig(arg1, arg2) {
+  return window['go']['main']['App']['ImportWarpConfig'](arg1, arg2);
+}
+
+export function IsAdmin() {
+  return window['go']['main']['App']['IsAdmin']();
+}
+
+export function KillConflictingVPNs() {
+  return window['go']['main']['App']['KillConflictingVPNs']();
 }
 
 export function PingAllNodes() {
@@ -90,8 +146,16 @@ export function RefreshAllCustomLists() {
   return window['go']['main']['App']['RefreshAllCustomLists']();
 }
 
+export function RefreshAllSubscriptions() {
+  return window['go']['main']['App']['RefreshAllSubscriptions']();
+}
+
 export function RefreshSubscription(arg1) {
   return window['go']['main']['App']['RefreshSubscription'](arg1);
+}
+
+export function RestartAsAdmin() {
+  return window['go']['main']['App']['RestartAsAdmin']();
 }
 
 export function SaveAppRules(arg1) {
@@ -110,24 +174,24 @@ export function SelectExeFile() {
   return window['go']['main']['App']['SelectExeFile']();
 }
 
+export function SelectFastestNode() {
+  return window['go']['main']['App']['SelectFastestNode']();
+}
+
 export function SelectGeoRuleFile() {
   return window['go']['main']['App']['SelectGeoRuleFile']();
 }
 
-export function CheckUpdate() {
-  return window['go']['main']['App']['CheckUpdate']();
-}
-
-export function DownloadAndApplyUpdate(arg1) {
-  return window['go']['main']['App']['DownloadAndApplyUpdate'](arg1);
-}
-
-export function GetAppVersion() {
-  return window['go']['main']['App']['GetAppVersion']();
+export function SelectWarpConfigFile() {
+  return window['go']['main']['App']['SelectWarpConfigFile']();
 }
 
 export function SetActiveNodeID(arg1) {
   return window['go']['main']['App']['SetActiveNodeID'](arg1);
+}
+
+export function TestWebLatency() {
+  return window['go']['main']['App']['TestWebLatency']();
 }
 
 export function ToggleAppRule(arg1, arg2, arg3) {
@@ -138,12 +202,24 @@ export function ToggleCustomList(arg1, arg2) {
   return window['go']['main']['App']['ToggleCustomList'](arg1, arg2);
 }
 
+export function ToggleKillSwitch() {
+  return window['go']['main']['App']['ToggleKillSwitch']();
+}
+
 export function ToggleSmartRule(arg1, arg2) {
   return window['go']['main']['App']['ToggleSmartRule'](arg1, arg2);
 }
 
 export function ToggleVPN(arg1) {
   return window['go']['main']['App']['ToggleVPN'](arg1);
+}
+
+export function ToggleWarpDetour() {
+  return window['go']['main']['App']['ToggleWarpDetour']();
+}
+
+export function UpdateCustomList(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['UpdateCustomList'](arg1, arg2, arg3, arg4);
 }
 
 export function WindowClose() {
@@ -157,70 +233,3 @@ export function WindowMin() {
 export function WindowToggleMax() {
   return window['go']['main']['App']['WindowToggleMax']();
 }
-
-export function IsAdmin() {
-  return window['go']['main']['App']['IsAdmin']();
-}
-
-export function RestartAsAdmin() {
-  return window['go']['main']['App']['RestartAsAdmin']();
-}
-
-export function CheckVPNConflicts() {
-  return window['go']['main']['App']['CheckVPNConflicts']();
-}
-
-export function KillConflictingVPNs() {
-  return window['go']['main']['App']['KillConflictingVPNs']();
-}
-
-export function SelectWarpConfigFile() {
-  return window['go']['main']['App']['SelectWarpConfigFile']();
-}
-
-export function ImportWarpConfig(arg1, arg2) {
-  return window['go']['main']['App']['ImportWarpConfig'](arg1, arg2);
-}
-
-export function GetCoreLogs(arg1) {
-  return window['go']['main']['App']['GetCoreLogs'](arg1);
-}
-
-export function ClearCoreLogs() {
-  return window['go']['main']['App']['ClearCoreLogs']();
-}
-
-export function GenerateRandomHWID() {
-  return window['go']['main']['App']['GenerateRandomHWID']();
-}
-
-export function GetDefaultHWID() {
-  return window['go']['main']['App']['GetDefaultHWID']();
-}
-
-export function ExportProfile() {
-  return window['go']['main']['App']['ExportProfile']();
-}
-
-export function ImportProfile() {
-  return window['go']['main']['App']['ImportProfile']();
-}
-
-export function SelectFastestNode() {
-  return window['go']['main']['App']['SelectFastestNode']();
-}
-
-export function TestWebLatency() {
-  return window['go']['main']['App']['TestWebLatency']();
-}
-
-export function ToggleKillSwitch() {
-  return window['go']['main']['App']['ToggleKillSwitch']();
-}
-
-export function ToggleWarpDetour() {
-  return window['go']['main']['App']['ToggleWarpDetour']();
-}
-
-
-

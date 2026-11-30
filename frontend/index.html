@@ -381,6 +381,7 @@
               <div style="display: flex; gap: 8px;">
                 <button id="btn-refresh-geo-lists" class="btn-pill" style="height: 34px; font-size: 12px;" data-i18n="btn_refresh_all">Обновить все</button>
                 <button id="btn-open-add-geo-list" class="btn-pill primary" style="height: 34px; font-size: 12px;" data-i18n="btn_add_list">+ Добавить список</button>
+                <button id="btn-open-create-geo-list" class="btn-pill" style="height: 34px; font-size: 12px;" data-i18n="btn_create_list">+ Создать свой</button>
               </div>
             </div>
 
@@ -1035,6 +1036,58 @@
       <div class="modal-actions">
         <button id="btn-cancel-geo-list" class="btn-pill" data-i18n="btn_cancel">Отмена</button>
         <button id="btn-confirm-add-geo-list" class="btn-pill primary" data-i18n="btn_add">Добавить список</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Edit / Create Custom List -->
+  <div id="modal-edit-geo-list" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="edit-geo-title" class="modal-title"></h2>
+          <p class="modal-subtitle" data-i18n="edit_list_format_hint">По одному правилу на строку: example.com, 1.2.3.4, 10.0.0.0/8, # комментарий</p>
+        </div>
+        <button id="btn-close-edit-geo-x" class="modal-close-btn" data-i18n-title="btn_cancel" title="Отмена">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+
+      <div class="modal-body geo-edit-scroll">
+        <div class="modal-form-section">
+          <div class="form-group">
+            <label class="form-label" for="input-edit-geo-name" data-i18n="rule_name_label">Название списка</label>
+            <input id="input-edit-geo-name" class="form-input" type="text"/>
+          </div>
+          <div class="form-group">
+            <label class="form-label" data-i18n="rule_action_label">Действие для доменов и IP</label>
+            <div class="segmented-control">
+              <label class="segmented-opt">
+                <input type="radio" name="edit-geo-action" value="proxy" checked>
+                <span class="segmented-pill"><span data-i18n="rule_action_proxy">В туннель (Proxy)</span></span>
+              </label>
+              <label class="segmented-opt">
+                <input type="radio" name="edit-geo-action" value="direct">
+                <span class="segmented-pill"><span data-i18n="rule_action_direct">Напрямую (Direct)</span></span>
+              </label>
+            </div>
+          </div>
+          <details id="edit-geo-source-block" class="form-group" style="display: none;">
+            <summary id="edit-geo-source-summary" class="form-label" style="cursor: pointer;"></summary>
+            <input id="input-edit-geo-source-search" class="form-input" type="search" data-i18n-placeholder="edit_list_search" placeholder="Поиск..." style="margin: 8px 0;"/>
+            <pre id="edit-geo-source-content" class="form-input tabular geo-edit-scroll" style="height: auto; padding: 10px 12px; line-height: 1.5; max-height: 160px; overflow: auto; white-space: pre; margin: 0; font-family: Consolas, monospace; font-size: 12px; user-select: text;"></pre>
+          </details>
+          <div class="form-group geo-rules-group">
+            <label id="edit-geo-content-label" class="form-label" for="input-edit-geo-content"></label>
+            <textarea id="input-edit-geo-content" class="form-input geo-edit-scroll" rows="10" spellcheck="false" wrap="off" style="padding: 10px 12px; line-height: 1.5; resize: none; font-family: Consolas, monospace; font-size: 12px; white-space: pre;" placeholder="example.com&#10;1.2.3.4&#10;10.0.0.0/8&#10;# comment"></textarea>
+            <div id="edit-geo-line-count" style="font-size: 11px; color: #948F99; margin-top: 4px;"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-actions">
+        <button id="btn-cancel-edit-geo" class="btn-pill" data-i18n="btn_cancel">Отмена</button>
+        <button id="btn-save-edit-geo" class="btn-pill primary" data-i18n="btn_save_list">Сохранить</button>
       </div>
     </div>
   </div>

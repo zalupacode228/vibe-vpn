@@ -324,3 +324,58 @@ func TestWhitelistDiscordRouting(t *testing.T) {
 		t.Fatalf("discord routing incomplete: proc=%v update=%v domain=%v", gotProc, gotUpdate, gotDomain)
 	}
 }
+
+func TestCustomListManualRulesMerged(t *testing.T) {
+	b := NewConfigBuilder()
+	node := &models.Node{ID: "n", Protocol: "vless", Server: "1.1.1.1", Port: 443, UUID: "00000000-0000-0000-0000-000000000000"}
+	settings := models.Settings{
+		SplitMode: "whitelist",
+		MTU:       1400,
+		CustomLists: []models.CustomList{{
+			ID: "l", Name: "l", URL: "https://example.com/list.txt", Action: "direct", Enabled: true,
+			Domains: []string{"downloaded.com"}, IPs: []string{"1.1.1.0/24"},
+			ManualDomains: []string{"manual.com"}, ManualIPs: []string{"2.2.2.2/32"},
+		}},
+	}
+	cfgBytes, err := b.GenerateConfig("whitelist", nil, node, settings)
+	if err != nil {
+		t.Fatalf("GenerateConfig error: %v", err)
+	}
+	var cfg struct {
+		Route struct {
+			Rules []map[string]interface{} `json:"rules"`
+		} `json:"route"`
+		DNS struct {
+			Rules []map[string]interface{} `json:"rules"`
+		} `json:"dns"`
+	}
+	if err := json.Unmarshal(cfgBytes, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	has := func(rules []map[string]interface{}, key string, want ...string) bool {
+		for _, r := range rules {
+			vals, _ := r[key].([]interface{})
+			got := map[string]bool{}
+			for _, v := range vals {
+				got[v.(string)] = true
+			}
+			ok := true
+			for _, w := range want {
+				ok = ok && got[w]
+			}
+			if ok {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(cfg.Route.Rules, "domain_suffix", "downloaded.com", "manual.com") {
+		t.Error("route rules missing merged domains")
+	}
+	if !has(cfg.Route.Rules, "ip_cidr", "1.1.1.0/24", "2.2.2.2/32") {
+		t.Error("route rules missing merged IPs")
+	}
+	if !has(cfg.DNS.Rules, "domain_suffix", "downloaded.com", "manual.com") {
+		t.Error("dns rules missing merged domains")
+	}
+}
