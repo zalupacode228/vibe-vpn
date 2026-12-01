@@ -16,7 +16,7 @@
 
 **A fast, modern, and lightweight Windows VPN client featuring per-application Split Tunneling, Cloudflare WARP (AmneziaWG / MASQUE) generator and config import, WARP Detour chained proxying, smart domain & IP/CIDR geo-routing, real-time connection log viewer, and network noise filtering.**
 
-[Download Release v1.1.4 (.exe)](https://github.com/zalupacode228/vibe-vpn/releases/tag/v1.1.4) • [Key Features](#-key-features) • [Screenshots](#-screenshots) • [Building from Source](#-building-from-source)
+[Download Release v1.1.5 (.exe)](https://github.com/zalupacode228/vibe-vpn/releases/tag/v1.1.5) • [Key Features](#-key-features) • [Screenshots](#-screenshots) • [Building from Source](#-building-from-source)
 
 </div>
 
