@@ -722,6 +722,7 @@ func (b *ConfigBuilder) GenerateConfig(
 			"default_domain_resolver": "direct-dns",
 			"rules":                   routeRules,
 			"auto_detect_interface":   true,
+			"find_process":            true, // without process rules sing-box skips the lookup and the traffic page shows only the TUN IP
 			"final":                   finalRoute,
 		},
 		"experimental": map[string]interface{}{

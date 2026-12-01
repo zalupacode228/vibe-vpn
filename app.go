@@ -32,7 +32,7 @@ import (
 	"vibe-go/pkg/warp"
 )
 
-const AppVersion = "v1.1.5"
+const AppVersion = "v1.1.6"
 
 //go:embed assets/core/sing-box.exe assets/core/wintun.dll
 var embeddedCore embed.FS
@@ -96,7 +96,7 @@ func (a *App) startup(ctx context.Context) {
 	if settings.AutoStart {
 		_ = autostart.Enable()
 	}
-	t, err := tray.InitTray("VPN", func() {
+	t, err := tray.InitTray("VPN — отключено", func() {
 		if a.ctx != nil {
 			runtime.WindowShow(a.ctx)
 			runtime.WindowUnminimise(a.ctx)
@@ -104,6 +104,8 @@ func (a *App) startup(ctx context.Context) {
 			runtime.WindowSetAlwaysOnTop(a.ctx, false)
 		}
 	}, func() {
+		_, _, _ = a.ToggleVPN(!a.controller.IsRunning())
+	}, a.controller.IsRunning, func() {
 		if a.ctx != nil {
 			runtime.Quit(a.ctx)
 		}
@@ -1088,6 +1090,7 @@ func (a *App) DeleteCustomList(id string) error {
 func (a *App) ToggleVPN(enabled bool) (bool, string, error) {
 	a.vpnMu.Lock()
 	defer a.vpnMu.Unlock()
+	defer a.updateTrayStatus()
 
 	if !enabled {
 		if err := a.controller.Stop(); err != nil {
@@ -1154,6 +1157,14 @@ func (a *App) ToggleVPN(enabled bool) (bool, string, error) {
 	}
 
 	return true, "Подключено", nil
+}
+
+func (a *App) updateTrayStatus() {
+	if a.controller.IsRunning() {
+		a.tray.SetTooltip("VPN — подключено")
+	} else {
+		a.tray.SetTooltip("VPN — отключено")
+	}
 }
 
 func (a *App) GetTrafficStats() models.TrafficStats {
@@ -1544,7 +1555,7 @@ func (a *App) SelectFastestNode() (*models.Node, error) {
 	if a.controller.IsRunning() {
 		_, _, _ = a.ToggleVPN(false) // Stop
 		time.Sleep(200 * time.Millisecond)
-		_, _, _ = a.ToggleVPN(true)  // Start with new node
+		_, _, _ = a.ToggleVPN(true) // Start with new node
 	}
 
 	return bestNode, nil
@@ -1566,7 +1577,7 @@ func (a *App) ToggleWarpDetour() (bool, error) {
 	if a.controller.IsRunning() {
 		_, _, _ = a.ToggleVPN(false) // Stop
 		time.Sleep(250 * time.Millisecond)
-		_, _, _ = a.ToggleVPN(true)  // Restart with updated detour
+		_, _, _ = a.ToggleVPN(true) // Restart with updated detour
 	}
 	return settings.WarpDetour, nil
 }
@@ -1582,7 +1593,7 @@ func (a *App) ToggleKillSwitch() (bool, error) {
 	if a.controller.IsRunning() {
 		_, _, _ = a.ToggleVPN(false) // Stop
 		time.Sleep(200 * time.Millisecond)
-		_, _, _ = a.ToggleVPN(true)  // Restart
+		_, _, _ = a.ToggleVPN(true) // Restart
 	}
 	return settings.KillSwitch, nil
 }
