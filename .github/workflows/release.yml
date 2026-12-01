@@ -15,6 +15,27 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Inject version from tag
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $content = Get-Content app.go -Raw
+          if ($content -notmatch 'const AppVersion = "[^"]*"') {
+            throw "В app.go не найдена строка 'const AppVersion = ...'"
+          }
+          $updated = [regex]::Replace($content, 'const AppVersion = "[^"]*"', ('const AppVersion = "{0}"' -f $tag))
+          [System.IO.File]::WriteAllText("$PWD/app.go", $updated, (New-Object System.Text.UTF8Encoding($false)))
+
+          $infoVersion = $tag.TrimStart('v')
+          $config = Get-Content wails.json -Raw | ConvertFrom-Json
+          if (-not $config.PSObject.Properties['info']) {
+            $config | Add-Member -NotePropertyName info -NotePropertyValue ([pscustomobject]@{})
+          }
+          $config.info | Add-Member -NotePropertyName productVersion -NotePropertyValue $infoVersion -Force
+          $config | ConvertTo-Json -Depth 10 | Set-Content wails.json -Encoding utf8
+
+          Write-Host "AppVersion -> $tag, exe ProductVersion -> $infoVersion"
+
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
