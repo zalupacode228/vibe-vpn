@@ -55,11 +55,13 @@ const (
 	NIF_TIP     = 0x00000004
 
 	MF_STRING       = 0x00000000
+	MF_GRAYED       = 0x00000001
 	MF_SEPARATOR    = 0x00000800
 	TPM_RIGHTBUTTON = 0x0002
 
-	ID_SHOW = 1001
-	ID_EXIT = 1002
+	ID_SHOW   = 1001
+	ID_EXIT   = 1002
+	ID_TOGGLE = 1003
 )
 
 type NOTIFYICONDATAW struct {
@@ -116,8 +118,10 @@ type Tray struct {
 }
 
 var (
-	onShowCallback func()
-	onExitCallback func()
+	onShowCallback   func()
+	onExitCallback   func()
+	onToggleCallback func()
+	isConnectedFunc  func() bool
 )
 
 func wndProc(hWnd uintptr, msg uint32, wParam uintptr, lParam uintptr) uintptr {
@@ -133,9 +137,19 @@ func wndProc(hWnd uintptr, msg uint32, wParam uintptr, lParam uintptr) uintptr {
 			procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 			hMenu, _, _ := procCreatePopupMenu.Call()
 
+			connected := isConnectedFunc != nil && isConnectedFunc()
+			statusText, toggleText := "Статус: отключено", "Подключиться"
+			if connected {
+				statusText, toggleText = "Статус: подключено", "Отключиться"
+			}
+			statusStr, _ := syscall.UTF16PtrFromString(statusText)
+			toggleStr, _ := syscall.UTF16PtrFromString(toggleText)
 			showStr, _ := syscall.UTF16PtrFromString("Открыть VPN")
 			exitStr, _ := syscall.UTF16PtrFromString("Выход")
 
+			procAppendMenuW.Call(hMenu, MF_STRING|MF_GRAYED, 0, uintptr(unsafe.Pointer(statusStr)))
+			procAppendMenuW.Call(hMenu, MF_STRING, ID_TOGGLE, uintptr(unsafe.Pointer(toggleStr)))
+			procAppendMenuW.Call(hMenu, MF_SEPARATOR, 0, 0)
 			procAppendMenuW.Call(hMenu, MF_STRING, ID_SHOW, uintptr(unsafe.Pointer(showStr)))
 			procAppendMenuW.Call(hMenu, MF_SEPARATOR, 0, 0)
 			procAppendMenuW.Call(hMenu, MF_STRING, ID_EXIT, uintptr(unsafe.Pointer(exitStr)))
@@ -151,6 +165,10 @@ func wndProc(hWnd uintptr, msg uint32, wParam uintptr, lParam uintptr) uintptr {
 		if cmdId == ID_SHOW {
 			if onShowCallback != nil {
 				onShowCallback()
+			}
+		} else if cmdId == ID_TOGGLE {
+			if onToggleCallback != nil {
+				go onToggleCallback() // starting sing-box is slow; don't block the tray message loop
 			}
 		} else if cmdId == ID_EXIT {
 			if onExitCallback != nil {
@@ -169,9 +187,11 @@ func wndProc(hWnd uintptr, msg uint32, wParam uintptr, lParam uintptr) uintptr {
 	return ret
 }
 
-func InitTray(tooltip string, onShow func(), onExit func()) (*Tray, error) {
+func InitTray(tooltip string, onShow func(), onToggle func(), isConnected func() bool, onExit func()) (*Tray, error) {
 	onShowCallback = onShow
 	onExitCallback = onExit
+	onToggleCallback = onToggle
+	isConnectedFunc = isConnected
 
 	t := &Tray{}
 	readyChan := make(chan struct{})
@@ -246,6 +266,17 @@ func InitTray(tooltip string, onShow func(), onExit func()) (*Tray, error) {
 
 	<-readyChan
 	return t, nil
+}
+
+// SetTooltip updates the text shown when hovering the tray icon.
+func (t *Tray) SetTooltip(tooltip string) {
+	if t == nil || t.hWnd == 0 {
+		return
+	}
+	t.nid.szTip = [128]uint16{}
+	tipUTF16, _ := syscall.UTF16FromString(tooltip)
+	copy(t.nid.szTip[:len(t.nid.szTip)-1], tipUTF16)
+	procShell_NotifyIconW.Call(NIM_MODIFY, uintptr(unsafe.Pointer(&t.nid)))
 }
 
 func (t *Tray) Close() {
