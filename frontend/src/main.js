@@ -24,6 +24,8 @@ import {
   SelectExeFile,
   GetCustomLists,
   AddCustomList,
+  UpdateCustomList,
+  CreateManualList,
   AddPresetList,
   RefreshAllCustomLists,
   ToggleCustomList,
@@ -1365,10 +1367,13 @@ function renderCustomLists() {
     row.innerHTML = `
       <div class="geo-badge ${badgeClass}">${badgeText}</div>
       <div class="geo-list-info">
-        <div class="geo-list-name">${cl.name}</div>
+        <div class="geo-list-name" style="cursor: pointer;" title="${t('edit_list_btn_title')}">${escapeHtml(cl.name)}</div>
         <div class="geo-list-sub">${countText} • ${t('updated_prefix')}: ${timeText}</div>
       </div>
       <div class="geo-list-actions">
+        <button class="btn-icon-only btn-edit-geo-list" title="${t('edit_list_btn_title')}">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
+        </button>
         <button class="btn-icon-only danger btn-del-geo-list" title="${t('del_list_title')}">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
         </button>
@@ -1388,6 +1393,9 @@ function renderCustomLists() {
         showToast(`Ошибка: ${err}`);
       }
     });
+
+    row.querySelector('.btn-edit-geo-list').addEventListener('click', () => openEditGeoModal(cl));
+    row.querySelector('.geo-list-name').addEventListener('click', () => openEditGeoModal(cl));
 
     row.querySelector('.btn-del-geo-list').addEventListener('click', async () => {
       try {
@@ -1486,6 +1494,92 @@ document.getElementById('btn-confirm-add-geo-list').addEventListener('click', as
     loadGeoRules();
   } catch (err) {
     showToast(`Ошибка добавления: ${err}`);
+  }
+});
+
+// Edit / Create Custom List Modal
+const modalEditGeo = document.getElementById('modal-edit-geo-list');
+const editGeoContent = document.getElementById('input-edit-geo-content');
+const editGeoSourcePre = document.getElementById('edit-geo-source-content');
+let editingGeoList = null; // null = creating a new manual list
+let editGeoSourceText = '';
+
+function updateEditGeoLineCount() {
+  const n = editGeoContent.value.split('\n').filter(l => l.trim() && !l.trim().startsWith('#')).length;
+  document.getElementById('edit-geo-line-count').textContent = `${n} ${t('edit_list_lines')}`;
+}
+
+function openEditGeoModal(cl) {
+  editingGeoList = cl;
+  const hasSource = !!(cl && cl.url);
+  document.getElementById('edit-geo-title').textContent = t(cl ? 'edit_list_title' : 'create_list_title');
+  document.getElementById('input-edit-geo-name').value = cl ? cl.name : '';
+  const action = cl && cl.action === 'direct' ? 'direct' : 'proxy';
+  document.querySelector(`input[name="edit-geo-action"][value="${action}"]`).checked = true;
+
+  const sourceBlock = document.getElementById('edit-geo-source-block');
+  sourceBlock.style.display = hasSource ? '' : 'none';
+  sourceBlock.open = false;
+  document.getElementById('input-edit-geo-source-search').value = '';
+  if (hasSource) {
+    const src = [...(cl.domains || []), ...(cl.ips || [])];
+    editGeoSourceText = src.join('\n');
+    // One textContent write: source lists can hold tens of thousands of lines.
+    editGeoSourcePre.textContent = editGeoSourceText;
+    document.getElementById('edit-geo-source-summary').textContent = `${t('edit_list_source')} (${src.length} ${t('rules_suffix')})`;
+  } else {
+    editGeoSourceText = '';
+    editGeoSourcePre.textContent = '';
+  }
+
+  document.getElementById('edit-geo-content-label').textContent = t(hasSource ? 'edit_list_own_rules_label' : 'edit_list_rules_label');
+  const own = !cl ? [] : hasSource
+    ? [...(cl.manual_domains || []), ...(cl.manual_ips || [])]
+    : [...(cl.domains || []), ...(cl.ips || [])];
+  editGeoContent.value = own.join('\n');
+  updateEditGeoLineCount();
+  modalEditGeo.classList.add('open');
+  document.getElementById('input-edit-geo-name').focus();
+}
+
+function closeEditGeoModal() {
+  modalEditGeo.classList.remove('open');
+  editGeoSourcePre.textContent = '';
+  editGeoSourceText = '';
+}
+
+editGeoContent.addEventListener('input', updateEditGeoLineCount);
+document.getElementById('input-edit-geo-source-search').addEventListener('input', (e) => {
+  const q = e.target.value.trim().toLowerCase();
+  editGeoSourcePre.textContent = q
+    ? editGeoSourceText.split('\n').filter(l => l.toLowerCase().includes(q)).join('\n')
+    : editGeoSourceText;
+});
+document.getElementById('btn-open-create-geo-list').addEventListener('click', () => openEditGeoModal(null));
+document.getElementById('btn-close-edit-geo-x').addEventListener('click', closeEditGeoModal);
+document.getElementById('btn-cancel-edit-geo').addEventListener('click', closeEditGeoModal);
+
+document.getElementById('btn-save-edit-geo').addEventListener('click', async () => {
+  const name = document.getElementById('input-edit-geo-name').value.trim();
+  const action = document.querySelector('input[name="edit-geo-action"]:checked')?.value || 'proxy';
+  if (!name) {
+    showToast(t('edit_list_name_required'));
+    return;
+  }
+  const btn = document.getElementById('btn-save-edit-geo');
+  btn.disabled = true;
+  try {
+    const saved = editingGeoList
+      ? await UpdateCustomList(editingGeoList.id, name, action, editGeoContent.value)
+      : await CreateManualList(name, action, editGeoContent.value);
+    closeEditGeoModal();
+    const restarting = state.isConnected && saved.enabled;
+    showToast(`${t(editingGeoList ? 'edit_list_saved' : 'edit_list_created')}: «${saved.name}» (${saved.count} ${t('rules_suffix')})${restarting ? '. ' + t('edit_list_vpn_restarting') : ''}`);
+    loadGeoRules();
+  } catch (err) {
+    showToast(`${t('edit_list_error')}: ${err}`);
+  } finally {
+    btn.disabled = false;
   }
 });
 

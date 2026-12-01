@@ -290,7 +290,23 @@ export const translations = {
     settings_error_save: 'Ошибка сохранения настроек',
     no_custom_lists: 'Нет пользовательских списков правил',
     no_custom_lists_sub: 'Нажмите «+ Добавить список» или выберите быстрый набор выше',
-    total_prefix: 'Всего'
+    total_prefix: 'Всего',
+    btn_create_list: '+ Создать свой',
+    btn_save_list: 'Сохранить',
+    edit_list_title: 'Редактировать список',
+    create_list_title: 'Новый список',
+    edit_list_btn_title: 'Редактировать список',
+    edit_list_format_hint: 'По одному правилу на строку: example.com, 1.2.3.4, 10.0.0.0/8, # комментарий',
+    edit_list_rules_label: 'Правила',
+    edit_list_own_rules_label: 'Свои правила',
+    edit_list_source: 'Из источника',
+    edit_list_search: 'Поиск...',
+    edit_list_lines: 'строк',
+    edit_list_saved: 'Список сохранён',
+    edit_list_created: 'Список создан',
+    edit_list_name_required: 'Введите название списка',
+    edit_list_error: 'Ошибка сохранения списка',
+    edit_list_vpn_restarting: 'VPN перезапускается...'
   },
 
   en: {
@@ -581,8 +597,24 @@ export const translations = {
     settings_error_save: 'Error saving settings',
     no_custom_lists: 'No custom rule lists',
     no_custom_lists_sub: 'Click "+ Add List" or choose a quick preset above',
-    total_prefix: 'Total'
-  }
+    total_prefix: 'Total',
+    btn_create_list: '+ Create own',
+    btn_save_list: 'Save',
+    edit_list_title: 'Edit list',
+    create_list_title: 'New list',
+    edit_list_btn_title: 'Edit list',
+    edit_list_format_hint: 'One rule per line: example.com, 1.2.3.4, 10.0.0.0/8, # comment',
+    edit_list_rules_label: 'Rules',
+    edit_list_own_rules_label: 'Your own rules',
+    edit_list_source: 'From source',
+    edit_list_search: 'Search...',
+    edit_list_lines: 'lines',
+    edit_list_saved: 'List saved',
+    edit_list_created: 'List created',
+    edit_list_name_required: 'Enter a list name',
+    edit_list_error: 'Failed to save list',
+    edit_list_vpn_restarting: 'VPN is restarting...'
+  },
 };
 
 let currentLang = 'ru';
