@@ -510,7 +510,7 @@ async function handleSelectFastestNode() {
   }
 }
 
-// 2. Real Web Latency Test (HTTP 204)
+// 2. Real Web Latency Test (HTTPS 204 via active tunnel)
 async function handleWebTest() {
   const btn = document.getElementById('btn-web-test');
   if (btn) btn.classList.add('loading');
@@ -519,6 +519,11 @@ async function handleWebTest() {
     const res = await TestWebLatency();
     if (res && res.ok) {
       const ms = Math.round(res.latency || 0);
+      state.lastWebLatency = { nodeId: state.activeNodeId, ms };
+      if (Array.isArray(state.nodes)) {
+        const active = state.nodes.find(n => n.id === state.activeNodeId) || state.nodes[0];
+        if (active) active.ping = ms;
+      }
       const okMsg = (t('web_test_ok') || 'Веб: {latency} ms (204 OK)').replace('{latency}', ms);
       showToast(okMsg);
       const pingEl = document.getElementById('stat-ping');
@@ -931,7 +936,10 @@ async function pollTelemetry() {
     document.getElementById('stat-up-speed').innerText = formatSpeed(stats.up_speed);
     document.getElementById('stat-down-total').innerText = `${t('total_prefix', 'Всего')}: ${formatBytes(stats.total_down)}`;
     document.getElementById('stat-up-total').innerText = `${t('total_prefix', 'Всего')}: ${formatBytes(stats.total_up)}`;
-    document.getElementById('stat-ping').innerText = stats.ping > 0 ? `${stats.ping} ms` : '— ms';
+    const effectivePing = stats.ping > 0
+      ? stats.ping
+      : (state.lastWebLatency && state.lastWebLatency.nodeId === state.activeNodeId ? state.lastWebLatency.ms : 0);
+    document.getElementById('stat-ping').innerText = effectivePing > 0 ? `${effectivePing} ms` : '— ms';
     document.getElementById('stat-server-ip').innerText = stats.ip || '—';
     updateQuickModeCardUI(state.settings.split_mode || stats.mode);
 
@@ -3298,6 +3306,12 @@ async function initApp() {
     pollTelemetry();
     state.pollTimer = setInterval(pollTelemetry, 1000);
 
+    EventsOn('tray:error', (msg) => {
+      if (msg) {
+        showToast(String(msg));
+      }
+    });
+
     EventsOn('subscriptions-updated', async () => {
       try {
         state.subscriptions = (await GetSubscriptions()) || [];
@@ -3402,7 +3416,7 @@ btnDismissHeaderUpdate?.addEventListener('click', (e) => {
 
 function formatReleaseNotes(raw, lang) {
   if (!raw) return '';
-  let text = raw;
+  let text = String(raw).replace(/^\uFEFF/, '');
 
   // Split language if bilingual markers present
   const isEn = lang === 'en';
@@ -3415,38 +3429,40 @@ function formatReleaseNotes(raw, lang) {
     }
   }
 
-  // Strip headers like "### 🇷🇺 Что нового:" or "### What's New:"
+  // Strip headers like "### Что нового:" or "### What's New:"
   text = text.replace(/^#+.*$/gm, '').trim();
 
   const lines = text.split('\n');
   const items = [];
 
   for (let line of lines) {
-    line = line.trim();
+    line = line.replace(/^\uFEFF/, '').trim();
     if (!line || line.startsWith('---')) continue;
 
     if (line.startsWith('- ') || line.startsWith('* ')) {
       const content = line.substring(2).trim();
       const boldMatch = content.match(/^\*\*(.*?)\*\*:?\s*(.*)$/);
       if (boldMatch) {
-        const title = boldMatch[1].trim();
-        let desc = boldMatch[2].trim();
+        const title = escapeHtml(boldMatch[1].trim());
+        let desc = escapeHtml(boldMatch[2].trim());
         desc = desc.replace(/`([^`]+)`/g, '<code class="update-code">$1</code>');
         items.push(`
           <li class="update-note-item">
             <span class="update-note-bullet"></span>
             <div class="update-note-content">
               <strong class="update-note-strong">${title}</strong>
-              <span class="update-note-text">: ${desc}</span>
+              <span class="update-note-text">${desc ? `: ${desc}` : ''}</span>
             </div>
           </li>
         `);
       } else {
+        let safeContent = escapeHtml(content);
+        safeContent = safeContent.replace(/`([^`]+)`/g, '<code class="update-code">$1</code>');
         items.push(`
           <li class="update-note-item">
             <span class="update-note-bullet"></span>
             <div class="update-note-content">
-              <span class="update-note-text">${content}</span>
+              <span class="update-note-text">${safeContent}</span>
             </div>
           </li>
         `);

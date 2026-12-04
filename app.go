@@ -32,7 +32,7 @@ import (
 	"vibe-go/pkg/warp"
 )
 
-const AppVersion = "v1.1.6"
+const AppVersion = "v1.1.7"
 
 //go:embed assets/core/sing-box.exe assets/core/wintun.dll
 var embeddedCore embed.FS
@@ -46,6 +46,8 @@ type App struct {
 	activeNodeID string
 	mu           sync.RWMutex
 	vpnMu        sync.Mutex
+	reloadMu     sync.Mutex
+	reloadTimer  *time.Timer
 }
 
 func findNodeByID(nodes []models.Node, id string) *models.Node {
@@ -61,6 +63,15 @@ func findNodeByID(nodes []models.Node, id string) *models.Node {
 		for i := range nodes {
 			if strings.HasPrefix(nodes[i].ID, id) || strings.HasPrefix(id, nodes[i].ID) {
 				return &nodes[i]
+			}
+		}
+		// Match <proto>_<host>_<port>_ prefix if trailing 8-hex hash changed on subscription refresh
+		if idx := strings.LastIndex(id, "_"); idx > 0 {
+			basePrefix := id[:idx+1]
+			for i := range nodes {
+				if strings.HasPrefix(nodes[i].ID, basePrefix) {
+					return &nodes[i]
+				}
 			}
 		}
 	}
@@ -85,8 +96,38 @@ func NewApp() *App {
 		builder:      singbox.NewConfigBuilder(),
 		activeNodeID: activeID,
 	}
+	app.controller.SetOnStateChange(app.updateTrayStatus)
 	app.unpackEmbeddedCore()
 	return app
+}
+
+func (a *App) effectiveLanguage() string {
+	s := a.storage.LoadSettings()
+	if s.Language == "en" || s.Language == "ru" {
+		return s.Language
+	}
+	return a.GetSystemLanguage()
+}
+
+func (a *App) trayStrings() tray.Strings {
+	if a.effectiveLanguage() == "en" {
+		return tray.Strings{
+			StatusConnected:    "Status: Connected",
+			StatusDisconnected: "Status: Disconnected",
+			ActionConnect:      "Connect",
+			ActionDisconnect:   "Disconnect",
+			ActionShow:         "Open VibeVPN",
+			ActionExit:         "Quit",
+		}
+	}
+	return tray.Strings{
+		StatusConnected:    "Статус: подключено",
+		StatusDisconnected: "Статус: отключено",
+		ActionConnect:      "Подключиться",
+		ActionDisconnect:   "Отключиться",
+		ActionShow:         "Открыть VibeVPN",
+		ActionExit:         "Выход",
+	}
 }
 
 func (a *App) startup(ctx context.Context) {
@@ -96,7 +137,11 @@ func (a *App) startup(ctx context.Context) {
 	if settings.AutoStart {
 		_ = autostart.Enable()
 	}
-	t, err := tray.InitTray("VPN — отключено", func() {
+	initTip := "VibeVPN — Отключено"
+	if a.effectiveLanguage() == "en" {
+		initTip = "VibeVPN — Disconnected"
+	}
+	t, err := tray.InitTray(initTip, func() {
 		if a.ctx != nil {
 			runtime.WindowShow(a.ctx)
 			runtime.WindowUnminimise(a.ctx)
@@ -104,14 +149,21 @@ func (a *App) startup(ctx context.Context) {
 			runtime.WindowSetAlwaysOnTop(a.ctx, false)
 		}
 	}, func() {
-		_, _, _ = a.ToggleVPN(!a.controller.IsRunning())
-	}, a.controller.IsRunning, func() {
+		willConnect := !a.controller.IsRunning()
+		_, msg, err := a.ToggleVPN(willConnect)
+		if err != nil && a.ctx != nil {
+			runtime.WindowShow(a.ctx)
+			runtime.WindowUnminimise(a.ctx)
+			runtime.EventsEmit(a.ctx, "tray:error", msg)
+		}
+	}, a.controller.IsRunning, a.trayStrings, func() {
 		if a.ctx != nil {
 			runtime.Quit(a.ctx)
 		}
 	})
 	if err == nil {
 		a.tray = t
+		a.updateTrayStatus()
 	}
 	go a.startSubscriptionAutoUpdater()
 }
@@ -163,6 +215,13 @@ func (a *App) domReady(ctx context.Context) {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.reloadMu.Lock()
+	if a.reloadTimer != nil {
+		a.reloadTimer.Stop()
+		a.reloadTimer = nil
+	}
+	a.reloadMu.Unlock()
+
 	if a.tray != nil {
 		a.tray.Close()
 	}
@@ -245,7 +304,20 @@ func (a *App) SaveSettings(settings models.Settings) error {
 		_ = autostart.Sync(settings.AutoStart)
 	}
 
-	return a.storage.SaveSettings(settings)
+	err := a.storage.SaveSettings(settings)
+	if err == nil {
+		a.updateTrayStatus()
+		if oldSettings.RemoteDNS != settings.RemoteDNS ||
+			oldSettings.DirectDNS != settings.DirectDNS ||
+			oldSettings.MTU != settings.MTU ||
+			oldSettings.BypassLAN != settings.BypassLAN ||
+			oldSettings.StrictRoute != settings.StrictRoute ||
+			oldSettings.KillSwitch != settings.KillSwitch ||
+			oldSettings.WarpDetour != settings.WarpDetour {
+			a.scheduleConfigReload()
+		}
+	}
+	return err
 }
 
 func (a *App) GetSystemLanguage() string {
@@ -446,7 +518,7 @@ func (a *App) PingNode(id string) int {
 	nodes := a.storage.LoadNodes()
 	for i, n := range nodes {
 		if n.ID == id {
-			p := pinger.PingAddress(n.Server, n.Port, 3*time.Second)
+			p := pinger.PingNode(n, 2500*time.Millisecond)
 			nodes[i].Ping = p
 			_ = a.storage.SaveNodes(nodes)
 			return p
@@ -528,8 +600,24 @@ func (a *App) RefreshSubscription(id string) ([]models.Node, error) {
 	subsList[targetIdx].HasUserInfo = fetchRes.HasUserInfo
 	_ = a.storage.SaveSubscriptions(subsList)
 
-	// Replace nodes for this sub
+	// Replace nodes for this sub while preserving measured pings
 	allNodes := a.storage.LoadNodes()
+	oldPings := make(map[string]int, len(allNodes)*2)
+	for _, n := range allNodes {
+		if n.Ping > 0 {
+			oldPings[n.ID] = n.Ping
+			oldPings[fmt.Sprintf("%s:%s:%d", n.Protocol, n.Server, n.Port)] = n.Ping
+		}
+	}
+	for i := range fetchRes.Nodes {
+		fn := &fetchRes.Nodes[i]
+		if p, ok := oldPings[fn.ID]; ok {
+			fn.Ping = p
+		} else if p, ok := oldPings[fmt.Sprintf("%s:%s:%d", fn.Protocol, fn.Server, fn.Port)]; ok {
+			fn.Ping = p
+		}
+	}
+
 	var preserved []models.Node
 	for _, n := range allNodes {
 		if n.SubscriptionID != id {
@@ -538,6 +626,26 @@ func (a *App) RefreshSubscription(id string) ([]models.Node, error) {
 	}
 	preserved = append(preserved, fetchRes.Nodes...)
 	_ = a.storage.SaveNodes(preserved)
+
+	// Reconcile activeNodeID if node hash changed or fallback to first node
+	a.mu.Lock()
+	curID := a.activeNodeID
+	var newActiveID string
+	if matched := findNodeByID(preserved, curID); matched != nil {
+		newActiveID = matched.ID
+	} else if len(preserved) > 0 {
+		newActiveID = preserved[0].ID
+	}
+	idChanged := newActiveID != "" && newActiveID != curID
+	if idChanged {
+		a.activeNodeID = newActiveID
+	}
+	a.mu.Unlock()
+	if idChanged {
+		s := a.storage.LoadSettings()
+		s.ActiveNodeID = newActiveID
+		_ = a.storage.SaveSettings(s)
+	}
 
 	return fetchRes.Nodes, nil
 }
@@ -729,11 +837,14 @@ func (a *App) GetCustomLists() []models.CustomList {
 
 func (a *App) ToggleSmartRule(key string, val bool) error {
 	s := a.storage.LoadSettings()
+	needsReload := false
 	switch key {
 	case "bypass_ru":
 		s.BypassRU = val
+		needsReload = true
 	case "adblock":
 		s.AdBlock = val
+		needsReload = true
 	case "privacy_blur":
 		s.PrivacyBlur = val
 	case "auto_start":
@@ -743,51 +854,71 @@ func (a *App) ToggleSmartRule(key string, val bool) error {
 		s.MinimizeToTray = val
 	case "strict_route":
 		s.StrictRoute = val
+		needsReload = true
 	case "bypass_lan":
 		s.BypassLAN = val
+		needsReload = true
 	case "kill_switch":
 		s.KillSwitch = val
+		needsReload = true
 	case "warp_detour":
 		s.WarpDetour = val
+		needsReload = true
 	case "auto_update_subs":
 		s.AutoUpdateSubs = val
 	default:
 		// Fallback for any other boolean key
 	}
-	return a.storage.SaveSettings(s)
+	err := a.storage.SaveSettings(s)
+	if err == nil {
+		if key == "privacy_blur" {
+			a.updateTrayStatus()
+		}
+		if needsReload {
+			a.scheduleConfigReload()
+		}
+	}
+	return err
+}
+
+type presetDef struct {
+	Name    string
+	URL     string
+	Action  string
+	Domains []string
+}
+
+var builtinPresets = map[string]presetDef{
+	"youtube_discord": {
+		Name:    "YouTube & Discord Fix",
+		URL:     "https://raw.githubusercontent.com/itdoginfo/allow-domains/main/Services/youtube.lst, https://raw.githubusercontent.com/itdoginfo/allow-domains/main/Services/discord.lst",
+		Action:  "proxy",
+		Domains: []string{"youtube.com", "googlevideo.com", "ytimg.com", "youtu.be", "ggpht.com", "discord.com", "discordapp.com", "discord.gg", "discord.media", "discordapp.net"},
+	},
+	"social_media": {
+		Name:    "Соцсети (Instagram, X, Facebook)",
+		URL:     "https://raw.githubusercontent.com/itdoginfo/allow-domains/main/Services/meta.lst, https://raw.githubusercontent.com/itdoginfo/allow-domains/main/Services/twitter.lst",
+		Action:  "proxy",
+		Domains: []string{"instagram.com", "cdninstagram.com", "facebook.com", "fbcdn.net", "twitter.com", "x.com", "t.co", "twimg.com", "threads.net"},
+	},
+	"ai_services": {
+		Name:    "OpenAI & Claude",
+		URL:     "https://raw.githubusercontent.com/v2fly/domain-list-community/master/data/openai, https://raw.githubusercontent.com/v2fly/domain-list-community/master/data/anthropic",
+		Action:  "proxy",
+		Domains: []string{"openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "claude.ai", "anthropic.com", "notion.so"},
+	},
+}
+
+var legacyPresetURLMap = map[string]string{
+	"https://raw.githubusercontent.com/runetfreedom/russia-v2ray-rules-dat/release/youtube.txt": builtinPresets["youtube_discord"].URL,
+	"https://raw.githubusercontent.com/runetfreedom/russia-v2ray-rules-dat/release/meta.txt":    builtinPresets["social_media"].URL,
+	"https://raw.githubusercontent.com/v2fly/domain-list-community/release/openai.txt":          builtinPresets["ai_services"].URL,
 }
 
 func (a *App) AddPresetList(presetKey string) (*models.CustomList, error) {
 	lists := a.storage.LoadCustomLists()
 
-	type presetDef struct {
-		Name    string
-		URL     string
-		Action  string
-		Domains []string
-	}
-	presets := map[string]presetDef{
-		"youtube_discord": {
-			Name:    "YouTube & Discord Fix",
-			URL:     "https://raw.githubusercontent.com/runetfreedom/russia-v2ray-rules-dat/release/youtube.txt",
-			Action:  "proxy",
-			Domains: []string{"youtube.com", "googlevideo.com", "ytimg.com", "youtu.be", "ggpht.com", "discord.com", "discordapp.com", "discord.gg", "discord.media", "discordapp.net"},
-		},
-		"social_media": {
-			Name:    "Соцсети (Instagram, X, Facebook)",
-			URL:     "https://raw.githubusercontent.com/runetfreedom/russia-v2ray-rules-dat/release/meta.txt",
-			Action:  "proxy",
-			Domains: []string{"instagram.com", "cdninstagram.com", "facebook.com", "fbcdn.net", "twitter.com", "x.com", "t.co", "twimg.com", "threads.net"},
-		},
-		"ai_services": {
-			Name:    "OpenAI & Claude",
-			URL:     "https://raw.githubusercontent.com/v2fly/domain-list-community/release/openai.txt",
-			Action:  "proxy",
-			Domains: []string{"openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "claude.ai", "anthropic.com", "notion.so"},
-		},
-	}
-
-	p, ok := presets[presetKey]
+	p, ok := builtinPresets[presetKey]
 	if !ok {
 		return nil, fmt.Errorf("пресет не найден")
 	}
@@ -814,6 +945,7 @@ func (a *App) AddPresetList(presetKey string) (*models.CustomList, error) {
 	if err := a.storage.SaveCustomLists(lists); err != nil {
 		return nil, err
 	}
+	a.scheduleConfigReload()
 	return &newItem, nil
 }
 
@@ -836,9 +968,62 @@ func (a *App) SelectGeoRuleFile() (string, error) {
 	})
 }
 
+const maxCustomListBytes = 16 * 1024 * 1024
+
+func fetchListSourceText(client *http.Client, urlOrPath string) (string, string, error) {
+	parts := strings.Split(urlOrPath, ",")
+	var chunks []string
+	var normalizedParts []string
+
+	for _, rawPart := range parts {
+		part := strings.Trim(strings.TrimSpace(rawPart), "\"'")
+		if part == "" {
+			continue
+		}
+		if strings.HasPrefix(part, "http://") || strings.HasPrefix(part, "https://") {
+			req, err := http.NewRequest("GET", part, nil)
+			if err != nil {
+				return "", "", fmt.Errorf("некорректный URL %s: %w", part, err)
+			}
+			req.Header.Set("User-Agent", "VibeVPN-Client")
+			resp, err := client.Do(req)
+			if err != nil {
+				return "", "", fmt.Errorf("ошибка скачивания списка: %w", err)
+			}
+			bodyBytes, rErr := io.ReadAll(io.LimitReader(resp.Body, maxCustomListBytes))
+			resp.Body.Close()
+			if rErr != nil {
+				return "", "", fmt.Errorf("ошибка чтения ответа: %w", rErr)
+			}
+			if resp.StatusCode != http.StatusOK {
+				return "", "", fmt.Errorf("сервер вернул HTTP %d для %s", resp.StatusCode, part)
+			}
+			chunks = append(chunks, string(bodyBytes))
+			normalizedParts = append(normalizedParts, part)
+		} else {
+			cleanPath := filepath.Clean(part)
+			fi, err := os.Stat(cleanPath)
+			if err != nil || fi.IsDir() {
+				return "", "", fmt.Errorf("укажите корректный URL (https://...) или локальный путь к текстовому файлу")
+			}
+			data, err := os.ReadFile(cleanPath)
+			if err != nil {
+				return "", "", fmt.Errorf("ошибка чтения файла: %w", err)
+			}
+			chunks = append(chunks, string(data))
+			normalizedParts = append(normalizedParts, cleanPath)
+		}
+	}
+
+	if len(chunks) == 0 {
+		return "", "", fmt.Errorf("пустой источник списка")
+	}
+	return strings.Join(chunks, "\n"), strings.Join(normalizedParts, ", "), nil
+}
+
 func (a *App) AddCustomList(name string, urlStr string, action string) (*models.CustomList, error) {
 	name = strings.TrimSpace(name)
-	urlStr = strings.Trim(strings.TrimSpace(urlStr), "\"'")
+	urlStr = strings.TrimSpace(urlStr)
 	if name == "" || urlStr == "" {
 		return nil, fmt.Errorf("имя и URL / путь к файлу не могут быть пустыми")
 	}
@@ -846,40 +1031,22 @@ func (a *App) AddCustomList(name string, urlStr string, action string) (*models.
 		action = "proxy"
 	}
 
-	var bodyBytes []byte
-	if strings.HasPrefix(urlStr, "http://") || strings.HasPrefix(urlStr, "https://") {
-		client := &http.Client{Timeout: 15 * time.Second}
-		resp, err := client.Get(urlStr)
-		if err != nil {
-			return nil, fmt.Errorf("ошибка скачивания списка: %w", err)
-		}
-		defer resp.Body.Close()
-
-		bodyBytes, err = io.ReadAll(resp.Body)
-		if err != nil {
-			return nil, fmt.Errorf("ошибка чтения ответа: %w", err)
-		}
-	} else {
-		cleanPath := filepath.Clean(urlStr)
-		fi, err := os.Stat(cleanPath)
-		if err != nil || fi.IsDir() {
-			return nil, fmt.Errorf("укажите корректный URL (https://...) или локальный путь к текстовому файлу")
-		}
-		data, err := os.ReadFile(cleanPath)
-		if err != nil {
-			return nil, fmt.Errorf("ошибка чтения файла: %w", err)
-		}
-		bodyBytes = data
-		urlStr = cleanPath
+	client := &http.Client{Timeout: 15 * time.Second}
+	combinedText, cleanSource, err := fetchListSourceText(client, urlStr)
+	if err != nil {
+		return nil, err
 	}
 
-	domains, ips := parseListLines(string(bodyBytes))
+	domains, ips := parseListLines(combinedText)
+	if len(domains) == 0 && len(ips) == 0 {
+		return nil, fmt.Errorf("в указанном источнике не найдено корректных доменов или IP-адресов")
+	}
 
 	listID := fmt.Sprintf("list-%d", time.Now().UnixMilli())
 	newItem := models.CustomList{
 		ID:          listID,
 		Name:        name,
-		URL:         urlStr,
+		URL:         cleanSource,
 		Action:      action,
 		Enabled:     true,
 		Domains:     domains,
@@ -893,6 +1060,7 @@ func (a *App) AddCustomList(name string, urlStr string, action string) (*models.
 	if err := a.storage.SaveCustomLists(lists); err != nil {
 		return nil, err
 	}
+	a.scheduleConfigReload()
 	return &newItem, nil
 }
 
@@ -905,33 +1073,24 @@ func (a *App) RefreshAllCustomLists() (int, error) {
 		if lists[i].URL == "" {
 			continue // manual list: nothing to download
 		}
-		var bodyBytes []byte
-		if strings.HasPrefix(lists[i].URL, "http://") || strings.HasPrefix(lists[i].URL, "https://") {
-			resp, err := client.Get(lists[i].URL)
-			if err != nil {
-				continue
-			}
-			data, err := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			if err != nil {
-				continue
-			}
-			bodyBytes = data
-		} else {
-			cleanPath := filepath.Clean(lists[i].URL)
-			fi, err := os.Stat(cleanPath)
-			if err != nil || fi.IsDir() {
-				continue
-			}
-			data, err := os.ReadFile(cleanPath)
-			if err != nil {
-				continue
-			}
-			bodyBytes = data
+		if migrated, ok := legacyPresetURLMap[strings.TrimSpace(lists[i].URL)]; ok {
+			lists[i].URL = migrated
 		}
 
-		domains, ips := parseListLines(string(bodyBytes))
+		combinedText, _, err := fetchListSourceText(client, lists[i].URL)
+		if err != nil {
+			continue
+		}
 
+		// Preserve seed domains for built-in presets so multi-service domains (e.g. notion.so) stay intact
+		if strings.HasPrefix(lists[i].ID, "preset-") {
+			presetKey := strings.TrimPrefix(lists[i].ID, "preset-")
+			if p, ok := builtinPresets[presetKey]; ok && len(p.Domains) > 0 {
+				combinedText = strings.Join(p.Domains, "\n") + "\n" + combinedText
+			}
+		}
+
+		domains, ips := parseListLines(combinedText)
 		if len(domains) > 0 || len(ips) > 0 {
 			lists[i].Domains = domains
 			lists[i].IPs = ips
@@ -941,21 +1100,106 @@ func (a *App) RefreshAllCustomLists() (int, error) {
 		}
 	}
 	_ = a.storage.SaveCustomLists(lists)
+	if updatedCount > 0 {
+		a.scheduleConfigReload()
+	}
 	return updatedCount, nil
 }
 
-// parseListLines parses one rule per line: domains (domain:/full:/regexp: prefixes stripped),
-// CIDRs, single IPs (-> /32 or /128). Skips blanks, # and // comments, and duplicates.
+func isValidDomainToken(s string) bool {
+	if s == "" || len(s) > 253 {
+		return false
+	}
+	if strings.ContainsAny(s, " \t\r\n<>\"'{}|\\^[]`:/?=") {
+		return false
+	}
+	hasAlpha := false
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r > 127 {
+			hasAlpha = true
+			break
+		}
+	}
+	return hasAlpha
+}
+
+// parseListLines parses one rule per line: domains (domain: stripped; full:, keyword:, regexp: preserved),
+// CIDRs, single IPs (-> /32 or /128). Skips blanks, comments (#, //), include: directives, v2fly @attrs, and invalid lines.
 func parseListLines(text string) (domains, ips []string) {
 	seen := map[string]bool{}
-	for _, l := range strings.Split(text, "\n") {
-		l = strings.TrimSpace(l)
+	for _, rawLine := range strings.Split(text, "\n") {
+		l := strings.TrimSpace(strings.TrimPrefix(rawLine, "\uFEFF"))
 		if l == "" || strings.HasPrefix(l, "#") || strings.HasPrefix(l, "//") {
 			continue
 		}
-		l = strings.TrimPrefix(l, "domain:")
-		l = strings.TrimPrefix(l, "full:")
-		l = strings.TrimPrefix(l, "regexp:")
+
+		isRegex := strings.HasPrefix(l, "regexp:")
+		if !isRegex {
+			if idx := strings.Index(l, " #"); idx != -1 {
+				l = strings.TrimSpace(l[:idx])
+			}
+		}
+
+		if strings.HasPrefix(l, "include:") {
+			continue
+		}
+
+		// Handle v2fly trailing attributes like "ads-twitter.com @ads @cn", while rejecting prose like "404: Not Found"
+		if !isRegex && strings.ContainsAny(l, " \t") {
+			fields := strings.Fields(l)
+			validAttrs := true
+			for _, attr := range fields[1:] {
+				if !strings.HasPrefix(attr, "@") {
+					validAttrs = false
+					break
+				}
+			}
+			if !validAttrs {
+				continue
+			}
+			l = fields[0]
+		}
+
+		if isRegex {
+			expr := strings.TrimSpace(strings.TrimPrefix(l, "regexp:"))
+			if expr == "" {
+				continue
+			}
+			key := "regexp:" + expr
+			if !seen[key] {
+				seen[key] = true
+				domains = append(domains, key)
+			}
+			continue
+		}
+
+		if strings.HasPrefix(l, "full:") {
+			dom := strings.TrimSpace(strings.TrimPrefix(l, "full:"))
+			if !isValidDomainToken(dom) {
+				continue
+			}
+			key := "full:" + dom
+			if !seen[key] {
+				seen[key] = true
+				domains = append(domains, key)
+			}
+			continue
+		}
+
+		if strings.HasPrefix(l, "keyword:") {
+			kw := strings.TrimSpace(strings.TrimPrefix(l, "keyword:"))
+			if kw == "" || strings.ContainsAny(kw, " \t<>\"'") {
+				continue
+			}
+			key := "keyword:" + kw
+			if !seen[key] {
+				seen[key] = true
+				domains = append(domains, key)
+			}
+			continue
+		}
+
+		l = strings.TrimSpace(strings.TrimPrefix(l, "domain:"))
 		if l == "" {
 			continue
 		}
@@ -972,6 +1216,11 @@ func parseListLines(text string) (domains, ips []string) {
 		} else {
 			isIP = false
 		}
+
+		if !isIP && !isValidDomainToken(l) {
+			continue
+		}
+
 		if seen[l] {
 			continue
 		}
@@ -996,13 +1245,18 @@ func validateListInput(name, action string) (string, error) {
 	return name, nil
 }
 
-// restartVPNIfRunning re-applies the config the same way other routing toggles do.
-func (a *App) restartVPNIfRunning() {
-	if a.controller.IsRunning() {
-		_, _, _ = a.ToggleVPN(false)
-		time.Sleep(200 * time.Millisecond)
-		_, _, _ = a.ToggleVPN(true)
+// scheduleConfigReload coalesces rapid setting/rule changes and hot-swaps sing-box under vpnMu if running.
+func (a *App) scheduleConfigReload() {
+	a.reloadMu.Lock()
+	defer a.reloadMu.Unlock()
+	if a.reloadTimer != nil {
+		a.reloadTimer.Stop()
 	}
+	a.reloadTimer = time.AfterFunc(350*time.Millisecond, func() {
+		if a.controller != nil && a.controller.IsRunning() {
+			_, _, _ = a.ToggleVPN(true)
+		}
+	})
 }
 
 // UpdateCustomList replaces a list's name, action and rules. For lists with a URL,
@@ -1032,7 +1286,7 @@ func (a *App) UpdateCustomList(id, name, action, content string) (*models.Custom
 		}
 		updated := *cl
 		if updated.Enabled {
-			go a.restartVPNIfRunning() // async: restart takes seconds, don't block the Save button
+			a.scheduleConfigReload()
 		}
 		return &updated, nil
 	}
@@ -1060,30 +1314,45 @@ func (a *App) CreateManualList(name, action, content string) (*models.CustomList
 	if err := a.storage.SaveCustomLists(lists); err != nil {
 		return nil, err
 	}
-	go a.restartVPNIfRunning() // async: restart takes seconds, don't block the Save button
+	a.scheduleConfigReload()
 	return &newItem, nil
 }
 
 func (a *App) ToggleCustomList(id string, enabled bool) error {
 	lists := a.storage.LoadCustomLists()
+	changed := false
 	for i := range lists {
 		if lists[i].ID == id {
 			lists[i].Enabled = enabled
+			changed = true
 			break
 		}
 	}
-	return a.storage.SaveCustomLists(lists)
+	err := a.storage.SaveCustomLists(lists)
+	if err == nil && changed {
+		a.scheduleConfigReload()
+	}
+	return err
 }
 
 func (a *App) DeleteCustomList(id string) error {
 	lists := a.storage.LoadCustomLists()
 	var updated []models.CustomList
+	wasEnabled := false
 	for _, l := range lists {
-		if l.ID != id {
-			updated = append(updated, l)
+		if l.ID == id {
+			if l.Enabled {
+				wasEnabled = true
+			}
+			continue
 		}
+		updated = append(updated, l)
 	}
-	return a.storage.SaveCustomLists(updated)
+	err := a.storage.SaveCustomLists(updated)
+	if err == nil && wasEnabled {
+		a.scheduleConfigReload()
+	}
+	return err
 }
 
 // VPN Connection Control
@@ -1110,18 +1379,16 @@ func (a *App) ToggleVPN(enabled bool) (bool, string, error) {
 	currentID := a.activeNodeID
 	a.mu.RUnlock()
 
-	var activeNode *models.Node
-	for i := range nodes {
-		if nodes[i].ID == currentID {
-			activeNode = &nodes[i]
-			break
-		}
-	}
+	activeNode := findNodeByID(nodes, currentID)
 	if activeNode == nil {
 		activeNode = &nodes[0]
+	}
+	if activeNode.ID != currentID {
 		a.mu.Lock()
 		a.activeNodeID = activeNode.ID
 		a.mu.Unlock()
+		settings.ActiveNodeID = activeNode.ID
+		_ = a.storage.SaveSettings(settings)
 	}
 
 	rules := a.storage.LoadRules()
@@ -1156,15 +1423,49 @@ func (a *App) ToggleVPN(enabled bool) (bool, string, error) {
 		return false, fmt.Sprintf("Ошибка запуска sing-box: %v", err), err
 	}
 
+	// Automatically measure live tunnel latency in background if ping is unknown
+	if activeNode.Ping <= 0 {
+		go func() {
+			time.Sleep(500 * time.Millisecond)
+			if a.controller.IsRunning() {
+				_ = a.TestWebLatency()
+			}
+		}()
+	}
+
 	return true, "Подключено", nil
 }
 
 func (a *App) updateTrayStatus() {
-	if a.controller.IsRunning() {
-		a.tray.SetTooltip("VPN — подключено")
-	} else {
-		a.tray.SetTooltip("VPN — отключено")
+	if a.tray == nil {
+		return
 	}
+	connected := a.controller.IsRunning()
+	isEn := a.effectiveLanguage() == "en"
+	var tip string
+	if connected {
+		if isEn {
+			tip = "VibeVPN — Connected"
+		} else {
+			tip = "VibeVPN — Подключено"
+		}
+		settings := a.storage.LoadSettings()
+		if !settings.PrivacyBlur {
+			a.mu.RLock()
+			curID := a.activeNodeID
+			a.mu.RUnlock()
+			if n := findNodeByID(a.storage.LoadNodes(), curID); n != nil && strings.TrimSpace(n.Name) != "" {
+				tip += " (" + strings.TrimSpace(n.Name) + ")"
+			}
+		}
+	} else {
+		if isEn {
+			tip = "VibeVPN — Disconnected"
+		} else {
+			tip = "VibeVPN — Отключено"
+		}
+	}
+	a.tray.UpdateState(connected, tip)
 }
 
 func (a *App) GetTrafficStats() models.TrafficStats {
@@ -1180,10 +1481,19 @@ func (a *App) GetTrafficStats() models.TrafficStats {
 	a.mu.RUnlock()
 
 	nodes := a.storage.LoadNodes()
-	if n := findNodeByID(nodes, curID); n != nil {
+	n := findNodeByID(nodes, curID)
+	if n == nil && len(nodes) > 0 {
+		n = &nodes[0]
+	}
+	if n != nil {
 		nodeName = n.Name
 		serverIP = n.Server
 		ping = n.Ping
+		if n.ID != curID {
+			a.mu.Lock()
+			a.activeNodeID = n.ID
+			a.mu.Unlock()
+		}
 	}
 
 	modeStr := "Белый список"
@@ -1465,11 +1775,38 @@ Start-Process -FilePath '%s'
 	return nil
 }
 
-// TestWebLatency performs true end-to-end HTTP 204 connectivity test
+// TestWebLatency performs true end-to-end HTTPS 204 connectivity test (via active tunnel outbound when connected)
 func (a *App) TestWebLatency() map[string]interface{} {
 	start := time.Now()
-	targetURL := "http://cp.cloudflare.com/generate_204"
-	latency, code, err := pinger.PingWeb(targetURL, 3500*time.Millisecond)
+	var latency int
+	code := 204
+	var err error
+
+	if a.controller.IsRunning() {
+		settings := a.storage.LoadSettings()
+		nodes := a.storage.LoadNodes()
+		a.mu.RLock()
+		curID := a.activeNodeID
+		a.mu.RUnlock()
+
+		outboundTag := "proxy-out"
+		if settings.WarpDetour {
+			if n := findNodeByID(nodes, curID); n != nil {
+				p := strings.ToLower(strings.TrimSpace(n.Protocol))
+				if p != "wireguard" && p != "warp" && p != "masque" && n.PrivateKey == "" {
+					outboundTag = "warp-detour"
+				}
+			}
+		}
+		latency, err = a.controller.MeasureProxyDelay(outboundTag, 4000*time.Millisecond)
+		if err != nil {
+			// Fallback to direct HTTPS 204 check if Clash API delay endpoint failed
+			latency, code, err = pinger.PingWeb("https://cp.cloudflare.com/generate_204", 3500*time.Millisecond)
+		}
+	} else {
+		latency, code, err = pinger.PingWeb("https://cp.cloudflare.com/generate_204", 3500*time.Millisecond)
+	}
+
 	if err != nil {
 		return map[string]interface{}{
 			"ok":      false,
@@ -1479,26 +1816,40 @@ func (a *App) TestWebLatency() map[string]interface{} {
 			"target":  "Cloudflare",
 		}
 	}
-	if (code == 204 || code == 200) && latency > 0 {
+
+	ok := (code == 204 || code == 200) && latency > 0
+	if ok {
 		a.mu.RLock()
 		curID := a.activeNodeID
 		a.mu.RUnlock()
-		if curID != "" {
-			nodes := a.storage.LoadNodes()
-			if n := findNodeByID(nodes, curID); n != nil {
-				for i := range nodes {
-					if nodes[i].ID == n.ID {
-						nodes[i].Ping = latency
-						_ = a.storage.SaveNodes(nodes)
-						break
-					}
+
+		nodes := a.storage.LoadNodes()
+		target := findNodeByID(nodes, curID)
+		if target == nil && len(nodes) > 0 {
+			target = &nodes[0]
+		}
+		if target != nil {
+			targetID := target.ID
+			for i := range nodes {
+				if nodes[i].ID == targetID {
+					nodes[i].Ping = latency
+					_ = a.storage.SaveNodes(nodes)
+					break
 				}
+			}
+			if targetID != curID {
+				a.mu.Lock()
+				a.activeNodeID = targetID
+				a.mu.Unlock()
+				s := a.storage.LoadSettings()
+				s.ActiveNodeID = targetID
+				_ = a.storage.SaveSettings(s)
 			}
 		}
 	}
 
 	return map[string]interface{}{
-		"ok":      code == 204 || code == 200,
+		"ok":      ok,
 		"latency": latency,
 		"code":    code,
 		"target":  "Cloudflare",
@@ -1551,11 +1902,9 @@ func (a *App) SelectFastestNode() (*models.Node, error) {
 	settings.ActiveNodeID = bestNode.ID
 	_ = a.storage.SaveSettings(settings)
 
-	// If VPN is currently connected, restart it with the new active node
+	// If VPN is currently connected, hot-switch with the new active node
 	if a.controller.IsRunning() {
-		_, _, _ = a.ToggleVPN(false) // Stop
-		time.Sleep(200 * time.Millisecond)
-		_, _, _ = a.ToggleVPN(true) // Start with new node
+		_, _, _ = a.ToggleVPN(true)
 	}
 
 	return bestNode, nil
@@ -1575,9 +1924,7 @@ func (a *App) ToggleWarpDetour() (bool, error) {
 	}
 
 	if a.controller.IsRunning() {
-		_, _, _ = a.ToggleVPN(false) // Stop
-		time.Sleep(250 * time.Millisecond)
-		_, _, _ = a.ToggleVPN(true) // Restart with updated detour
+		_, _, _ = a.ToggleVPN(true)
 	}
 	return settings.WarpDetour, nil
 }
@@ -1591,9 +1938,7 @@ func (a *App) ToggleKillSwitch() (bool, error) {
 	}
 
 	if a.controller.IsRunning() {
-		_, _, _ = a.ToggleVPN(false) // Stop
-		time.Sleep(200 * time.Millisecond)
-		_, _, _ = a.ToggleVPN(true) // Restart
+		_, _, _ = a.ToggleVPN(true)
 	}
 	return settings.KillSwitch, nil
 }

@@ -273,22 +273,52 @@ func (s *Storage) SaveCustomLists(lists []models.CustomList) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if lists == nil {
+		lists = []models.CustomList{}
+	}
+
 	dataDir := filepath.Join(s.appDir, "custom_lists_data")
 	_ = os.MkdirAll(dataDir, 0755)
 
-	// Save individual data cache files for each list
-	for _, l := range lists {
+	activeIDs := make(map[string]bool, len(lists))
+	slim := make([]models.CustomList, len(lists))
+
+	// Save downloaded/bulk domains & IPs into per-list cache files and keep custom_lists.json compact
+	for i, l := range lists {
+		activeIDs[l.ID] = true
+		cachePath := filepath.Join(dataDir, l.ID+".json")
 		if len(l.Domains) > 0 || len(l.IPs) > 0 {
 			cached := map[string]interface{}{
 				"domains": l.Domains,
 				"ips":     l.IPs,
 			}
-			cBytes, _ := json.Marshal(cached)
-			_ = atomicWriteFile(filepath.Join(dataDir, l.ID+".json"), cBytes, 0644)
+			if cBytes, err := json.Marshal(cached); err == nil {
+				_ = atomicWriteFile(cachePath, cBytes, 0644)
+			}
+		} else {
+			_ = os.Remove(cachePath)
+		}
+
+		slimItem := l
+		slimItem.Domains = nil
+		slimItem.IPs = nil
+		slim[i] = slimItem
+	}
+
+	// Remove orphaned cache files from deleted lists
+	if entries, err := os.ReadDir(dataDir); err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
+				continue
+			}
+			id := entry.Name()[:len(entry.Name())-len(".json")]
+			if !activeIDs[id] {
+				_ = os.Remove(filepath.Join(dataDir, entry.Name()))
+			}
 		}
 	}
 
-	data, err := json.MarshalIndent(lists, "", "  ")
+	data, err := json.MarshalIndent(slim, "", "  ")
 	if err != nil {
 		return err
 	}

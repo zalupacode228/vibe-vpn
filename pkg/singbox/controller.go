@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,19 +20,20 @@ import (
 )
 
 type Controller struct {
-	mu          sync.Mutex
-	corePath    string
-	configPath  string
-	cmd         *exec.Cmd
-	logFile     *os.File
-	httpClient  *http.Client
-	isRunning   bool
-	status      string
-	downSpeed   int64
-	upSpeed     int64
-	totalDown   int64
-	totalUp     int64
-	stopTraffic chan struct{}
+	mu            sync.Mutex
+	corePath      string
+	configPath    string
+	cmd           *exec.Cmd
+	logFile       *os.File
+	httpClient    *http.Client
+	onStateChange func()
+	isRunning     bool
+	status        string
+	downSpeed     int64
+	upSpeed       int64
+	totalDown     int64
+	totalUp       int64
+	stopTraffic   chan struct{}
 }
 
 func NewController() *Controller {
@@ -41,6 +43,12 @@ func NewController() *Controller {
 		httpClient: &http.Client{Timeout: 3 * time.Second},
 		status:     "Отключено",
 	}
+}
+
+func (c *Controller) SetOnStateChange(fn func()) {
+	c.mu.Lock()
+	c.onStateChange = fn
+	c.mu.Unlock()
 }
 
 // resolveCorePath is re-run in Start: NewController runs before startup() unpacks the embedded core.
@@ -133,7 +141,7 @@ func (c *Controller) Start(configBytes []byte) error {
 	go func() {
 		<-exitChan
 		c.mu.Lock()
-		defer c.mu.Unlock()
+		var notify func()
 		if c.isRunning && c.cmd == cmd {
 			if c.stopTraffic != nil {
 				close(c.stopTraffic)
@@ -148,6 +156,11 @@ func (c *Controller) Start(configBytes []byte) error {
 			c.status = "Отключено"
 			c.downSpeed = 0
 			c.upSpeed = 0
+			notify = c.onStateChange
+		}
+		c.mu.Unlock()
+		if notify != nil {
+			notify()
 		}
 	}()
 
@@ -210,6 +223,76 @@ func (c *Controller) GetStatus() (bool, string, int64, int64, int64, int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.isRunning, c.status, c.downSpeed, c.upSpeed, c.totalDown, c.totalUp
+}
+
+// MeasureProxyDelay queries sing-box Clash API to measure real HTTP 204 RTT through a specific outbound,
+// ensuring accurate tunnel latency even when SplitMode is "whitelist".
+func (c *Controller) MeasureProxyDelay(outboundTag string, timeout time.Duration) (int, error) {
+	if outboundTag == "" {
+		outboundTag = "proxy-out"
+	}
+	timeoutMs := int(timeout.Milliseconds())
+	if timeoutMs <= 0 {
+		timeoutMs = 4000
+	}
+	httpClient := &http.Client{Timeout: timeout + 1500*time.Millisecond}
+
+	probeTargets := []string{
+		"https://cp.cloudflare.com/generate_204",
+		"https://www.gstatic.com/generate_204",
+	}
+	tags := []string{outboundTag}
+	if outboundTag != "proxy-out" {
+		tags = append(tags, "proxy-out")
+	}
+
+	var lastErr error
+	for _, tag := range tags {
+		for _, testURL := range probeTargets {
+			apiURL := fmt.Sprintf(
+				"http://127.0.0.1:9090/proxies/%s/delay?url=%s&timeout=%d",
+				url.PathEscape(tag),
+				url.QueryEscape(testURL),
+				timeoutMs,
+			)
+			req, err := http.NewRequest("GET", apiURL, nil)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			req.Header.Set("Authorization", "Bearer "+ClashSecret)
+
+			resp, err := httpClient.Do(req)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+
+			if resp.StatusCode == http.StatusOK {
+				var res struct {
+					Delay int `json:"delay"`
+				}
+				if err := json.Unmarshal(body, &res); err == nil && res.Delay > 0 {
+					return res.Delay, nil
+				}
+			}
+			var errResp struct {
+				Message string `json:"message"`
+			}
+			_ = json.Unmarshal(body, &errResp)
+			if errResp.Message != "" {
+				lastErr = fmt.Errorf("%s", errResp.Message)
+			} else {
+				lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
+			}
+		}
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("delay check failed")
+	}
+	return 0, lastErr
 }
 
 func (c *Controller) pollTraffic(stop chan struct{}) {

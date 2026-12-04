@@ -73,7 +73,7 @@ jobs:
           if (-not $msg -or $msg.Trim() -eq "") {
             $msg = git log -1 --pretty=%B
           }
-          [System.IO.File]::WriteAllText("release_notes.md", $msg.Trim(), [System.Text.Encoding]::UTF8)
+          [System.IO.File]::WriteAllText("$PWD/release_notes.md", $msg.Trim(), (New-Object System.Text.UTF8Encoding($false)))
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
