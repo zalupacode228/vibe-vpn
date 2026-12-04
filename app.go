@@ -502,7 +502,7 @@ func (a *App) DeleteNode(id string) error {
 
 func (a *App) PingAllNodes() map[string]int {
 	nodes := a.storage.LoadNodes()
-	res := pinger.PingAll(nodes)
+	res := pinger.PingAllWithMode(nodes, a.controller.IsRunning())
 
 	// Update cached ping
 	for i := range nodes {
@@ -516,9 +516,10 @@ func (a *App) PingAllNodes() map[string]int {
 
 func (a *App) PingNode(id string) int {
 	nodes := a.storage.LoadNodes()
+	tunActive := a.controller.IsRunning()
 	for i, n := range nodes {
 		if n.ID == id {
-			p := pinger.PingNode(n, 2500*time.Millisecond)
+			p := pinger.PingNodeWithMode(n, 2500*time.Millisecond, tunActive)
 			nodes[i].Ping = p
 			_ = a.storage.SaveNodes(nodes)
 			return p
