@@ -458,11 +458,9 @@ func (b *ConfigBuilder) GenerateConfig(
 				targetOut = "direct"
 			}
 			if domains := cl.AllDomains(); len(domains) > 0 {
-				routeRules = append(routeRules, map[string]interface{}{
-					"action":        "route",
-					"domain_suffix": domains,
-					"outbound":      targetOut,
-				})
+				if rule := buildDomainRouteRule(domains, targetOut); rule != nil {
+					routeRules = append(routeRules, rule)
+				}
 			}
 			if ips := cl.AllIPs(); len(ips) > 0 {
 				routeRules = append(routeRules, map[string]interface{}{
@@ -582,10 +580,9 @@ func (b *ConfigBuilder) GenerateConfig(
 	}
 	for _, cl := range settings.CustomLists {
 		if domains := cl.AllDomains(); cl.Enabled && cl.Action == "direct" && len(domains) > 0 {
-			dnsRules = append(dnsRules, map[string]interface{}{
-				"domain_suffix": domains,
-				"server":        "direct-dns",
-			})
+			if rule := buildDomainDNSRule(domains, "direct-dns"); rule != nil {
+				dnsRules = append(dnsRules, rule)
+			}
 		}
 	}
 	dnsRules = append(dnsRules, map[string]interface{}{
@@ -816,6 +813,85 @@ func buildTransportMap(node *models.Node) map[string]interface{} {
 		}
 	}
 	return transMap
+}
+
+func splitDomainMatchers(entries []string) (suffixes, exact, keywords, regexes []string) {
+	for _, raw := range entries {
+		d := strings.TrimSpace(raw)
+		if d == "" {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(d, "full:"):
+			if v := strings.TrimSpace(strings.TrimPrefix(d, "full:")); v != "" {
+				exact = append(exact, v)
+			}
+		case strings.HasPrefix(d, "regexp:"):
+			if v := strings.TrimSpace(strings.TrimPrefix(d, "regexp:")); v != "" {
+				regexes = append(regexes, v)
+			}
+		case strings.HasPrefix(d, "keyword:"):
+			if v := strings.TrimSpace(strings.TrimPrefix(d, "keyword:")); v != "" {
+				keywords = append(keywords, v)
+			}
+		case strings.HasPrefix(d, "^") || strings.HasSuffix(d, "$"):
+			// Backward-compat for regexes saved without prefix in v1.1.5
+			regexes = append(regexes, d)
+		default:
+			d = strings.TrimSpace(strings.TrimPrefix(d, "domain:"))
+			if d != "" && !strings.ContainsAny(d, " \t<>\"'") {
+				suffixes = append(suffixes, d)
+			}
+		}
+	}
+	return
+}
+
+func buildDomainRouteRule(entries []string, outbound string) map[string]interface{} {
+	suffixes, exact, keywords, regexes := splitDomainMatchers(entries)
+	if len(suffixes) == 0 && len(exact) == 0 && len(keywords) == 0 && len(regexes) == 0 {
+		return nil
+	}
+	rule := map[string]interface{}{
+		"action":   "route",
+		"outbound": outbound,
+	}
+	if len(suffixes) > 0 {
+		rule["domain_suffix"] = suffixes
+	}
+	if len(exact) > 0 {
+		rule["domain"] = exact
+	}
+	if len(keywords) > 0 {
+		rule["domain_keyword"] = keywords
+	}
+	if len(regexes) > 0 {
+		rule["domain_regex"] = regexes
+	}
+	return rule
+}
+
+func buildDomainDNSRule(entries []string, server string) map[string]interface{} {
+	suffixes, exact, keywords, regexes := splitDomainMatchers(entries)
+	if len(suffixes) == 0 && len(exact) == 0 && len(keywords) == 0 && len(regexes) == 0 {
+		return nil
+	}
+	rule := map[string]interface{}{
+		"server": server,
+	}
+	if len(suffixes) > 0 {
+		rule["domain_suffix"] = suffixes
+	}
+	if len(exact) > 0 {
+		rule["domain"] = exact
+	}
+	if len(keywords) > 0 {
+		rule["domain_keyword"] = keywords
+	}
+	if len(regexes) > 0 {
+		rule["domain_regex"] = regexes
+	}
+	return rule
 }
 
 func contains(arr []string, val string) bool {

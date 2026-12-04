@@ -207,7 +207,7 @@ func extractIcon(exePath string) string {
 
 	r, _, _ = procGetDIBits.Call(
 		hdc,
-		iconInfo.HbmColor,
+		hbm,
 		0,
 		uintptr(height),
 		uintptr(unsafe.Pointer(&rawPixels[0])),

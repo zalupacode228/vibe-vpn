@@ -89,10 +89,10 @@ func PingAll(nodes []models.Node) map[string]int {
 	return results
 }
 
-// PingWeb measures true end-to-end HTTP latency to verify active internet connectivity
+// PingWeb measures true end-to-end HTTPS latency to verify active internet connectivity
 func PingWeb(targetURL string, timeout time.Duration) (int, int, error) {
 	if targetURL == "" {
-		targetURL = "http://cp.cloudflare.com/generate_204"
+		targetURL = "https://cp.cloudflare.com/generate_204"
 	}
 
 	client := &http.Client{

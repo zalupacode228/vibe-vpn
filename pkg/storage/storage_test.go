@@ -1,7 +1,11 @@
 package storage
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"vibe-go/pkg/models"
 )
 
 func TestStorageLoad(t *testing.T) {
@@ -47,5 +51,53 @@ func TestStorageSaveLoadWarpDetour(t *testing.T) {
 	reloaded2 := s.LoadSettings()
 	if reloaded2.WarpDetour != !target {
 		t.Fatalf("Expected WarpDetour to revert to %v, got %v", !target, reloaded2.WarpDetour)
+	}
+}
+
+func TestCustomListsCompactStorageAndCleanup(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStorageWithDir(dir)
+
+	lists := []models.CustomList{
+		{
+			ID:            "list-1",
+			Name:          "Test",
+			URL:           "https://example.com/a.txt",
+			Action:        "proxy",
+			Enabled:       true,
+			Domains:       []string{"alpha.example.com", "beta.example.com"},
+			IPs:           []string{"1.1.1.1/32"},
+			ManualDomains: []string{"manual.example.com"},
+			Count:         4,
+		},
+	}
+	if err := s.SaveCustomLists(lists); err != nil {
+		t.Fatalf("SaveCustomLists error: %v", err)
+	}
+
+	// Verify main custom_lists.json stays slim (does not inline downloaded Domains)
+	rawIndex, err := os.ReadFile(filepath.Join(dir, "custom_lists.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawIndex), "alpha.example.com") {
+		t.Fatalf("expected custom_lists.json not to duplicate downloaded domains, got:\n%s", string(rawIndex))
+	}
+	if !strings.Contains(string(rawIndex), "manual.example.com") {
+		t.Fatalf("expected custom_lists.json to preserve manual_domains")
+	}
+
+	// Verify round-trip LoadCustomLists restores both cached Domains and ManualDomains
+	loaded := s.LoadCustomLists()
+	if len(loaded) != 1 || len(loaded[0].Domains) != 2 || len(loaded[0].ManualDomains) != 1 {
+		t.Fatalf("unexpected loaded custom lists: %+v", loaded)
+	}
+
+	// Verify deleting the list removes orphaned cache file
+	if err := s.SaveCustomLists([]models.CustomList{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "custom_lists_data", "list-1.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected orphaned cache file list-1.json to be removed")
 	}
 }

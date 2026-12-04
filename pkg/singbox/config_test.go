@@ -379,3 +379,60 @@ func TestCustomListManualRulesMerged(t *testing.T) {
 		t.Error("dns rules missing merged domains")
 	}
 }
+
+func TestCustomListDomainMatchersSingboxCheck(t *testing.T) {
+	b := NewConfigBuilder()
+	node := &models.Node{ID: "n", Protocol: "vless", Server: "1.1.1.1", Port: 443, UUID: "00000000-0000-0000-0000-000000000000"}
+	settings := models.Settings{
+		SplitMode: "whitelist",
+		MTU:       1400,
+		CustomLists: []models.CustomList{{
+			ID: "m", Name: "Matchers", Action: "direct", Enabled: true,
+			Domains:       []string{"suffix.example.com", "full:exact.example.com", "keyword:openaikey", `regexp:^api\.[a-z]+\.com$`},
+			ManualDomains: []string{`^legacy\.regex\.org$`},
+		}},
+	}
+	cfgBytes, err := b.GenerateConfig("whitelist", nil, node, settings)
+	if err != nil {
+		t.Fatalf("GenerateConfig error: %v", err)
+	}
+
+	var cfg struct {
+		Route struct {
+			Rules []map[string]interface{} `json:"rules"`
+		} `json:"route"`
+	}
+	if err := json.Unmarshal(cfgBytes, &cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	foundRegex := false
+	foundExact := false
+	foundKeyword := false
+	for _, r := range cfg.Route.Rules {
+		if _, ok := r["domain_regex"]; ok {
+			foundRegex = true
+		}
+		if _, ok := r["domain"]; ok {
+			foundExact = true
+		}
+		if _, ok := r["domain_keyword"]; ok {
+			foundKeyword = true
+		}
+	}
+	if !foundRegex || !foundExact || !foundKeyword {
+		t.Fatalf("expected domain_regex=%v domain=%v domain_keyword=%v", foundRegex, foundExact, foundKeyword)
+	}
+
+	sbPath := filepath.Join(os.Getenv("APPDATA"), "VPN", "core", "sing-box.exe")
+	if _, err := os.Stat(sbPath); err == nil {
+		tmpFile := filepath.Join(os.TempDir(), "test_matchers_check.json")
+		if err := os.WriteFile(tmpFile, cfgBytes, 0644); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Remove(tmpFile)
+		if out, err := exec.Command(sbPath, "check", "-c", tmpFile).CombinedOutput(); err != nil {
+			t.Fatalf("sing-box check failed: %v\nOutput: %s\nConfig:\n%s", err, string(out), string(cfgBytes))
+		}
+	}
+}
