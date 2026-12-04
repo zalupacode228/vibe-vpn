@@ -1,6 +1,7 @@
 package pinger
 
 import (
+	"crypto/tls"
 	"net"
 	"net/http"
 	"strconv"
@@ -10,12 +11,40 @@ import (
 	"vibe-go/pkg/models"
 )
 
-// PingAddress performs a TCP handshake to determine socket reachability
+func isLocalHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsPrivate()
+}
+
+func resolveIPv4OrHost(host string) string {
+	if net.ParseIP(host) != nil {
+		return host
+	}
+	ips, err := net.LookupIP(host)
+	if err != nil || len(ips) == 0 {
+		return host
+	}
+	for _, ip := range ips {
+		if v4 := ip.To4(); v4 != nil {
+			return v4.String()
+		}
+	}
+	return ips[0].String()
+}
+
+// PingAddress performs a TCP handshake on a pre-resolved IP (excluding DNS time)
 func PingAddress(host string, port int, timeout time.Duration) int {
 	if host == "" || port <= 0 {
 		return 0
 	}
-	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	target := resolveIPv4OrHost(host)
+	addr := net.JoinHostPort(target, strconv.Itoa(port))
 	start := time.Now()
 	conn, err := net.DialTimeout("tcp", addr, timeout)
 	if err != nil {
@@ -25,37 +54,70 @@ func PingAddress(host string, port int, timeout time.Duration) int {
 	return int(time.Since(start).Milliseconds())
 }
 
-// PingNode determines the latency to a node using TCP handshake for TCP protocols and ICMP for UDP protocols (Hysteria, WireGuard)
+// PingTLS performs a TLS handshake on a pre-resolved IP (cannot be faked locally by gVisor/TUN userspace TCP stacks)
+func PingTLS(host string, port int, sni string, timeout time.Duration) int {
+	if host == "" || port <= 0 {
+		return 0
+	}
+	if sni == "" {
+		sni = host
+	}
+	target := resolveIPv4OrHost(host)
+	addr := net.JoinHostPort(target, strconv.Itoa(port))
+	dialer := &net.Dialer{Timeout: timeout}
+	start := time.Now()
+	conn, err := tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{
+		ServerName:         sni,
+		InsecureSkipVerify: true,
+	})
+	if err != nil {
+		return 0
+	}
+	defer conn.Close()
+	ms := int(time.Since(start).Milliseconds())
+	if ms <= 0 {
+		return 1
+	}
+	return ms
+}
+
+// PingNode determines the real network latency to a node.
 func PingNode(node models.Node, timeout time.Duration) int {
+	return PingNodeWithMode(node, timeout, false)
+}
+
+// PingNodeWithMode measures true network RTT:
+// 1. ICMP Echo first (immune to gVisor/TUN local TCP SYN-ACK spoofing and DNS lookup jitter).
+// 2. Real TLS handshake fallback if the server blocks ICMP.
+// 3. Raw TCP fallback on pre-resolved IP (rejecting fake <=2ms local TUN SYN-ACKs on public hosts).
+func PingNodeWithMode(node models.Node, timeout time.Duration, tunActive bool) int {
 	if node.Server == "" {
 		return 0
 	}
 
-	proto := strings.ToLower(node.Protocol)
-	isUDP := proto == "hysteria2" || proto == "hysteria" || proto == "wireguard" || proto == "warp" || proto == "masque" || proto == "tuic"
-
-	// 1. For UDP-only protocols (Hysteria, WireGuard, etc.), try ICMP ping first
-	if isUDP {
-		if icmpPing := PingICMP(node.Server, timeout); icmpPing > 0 {
-			return icmpPing
-		}
-		if node.Port > 0 {
-			if tcpPing := PingAddress(node.Server, node.Port, timeout); tcpPing > 0 {
-				return tcpPing
-			}
-		}
-		return 0
+	// 1. ICMP Echo: true IP-level RTT, unaffected by sing-box/gVisor or third-party TUN adapters
+	if icmpPing := PingICMP(node.Server, timeout); icmpPing > 0 {
+		return icmpPing
 	}
 
-	// 2. For TCP-based protocols (VLESS, VMess, Trojan, Shadowsocks, etc.), try TCP handshake to node port
-	if node.Port > 0 {
-		if tcpPing := PingAddress(node.Server, node.Port, timeout); tcpPing > 0 {
+	proto := strings.ToLower(node.Protocol)
+	isUDP := proto == "hysteria2" || proto == "hy2" || proto == "hysteria" || proto == "wireguard" || proto == "warp" || proto == "masque" || proto == "tuic"
+
+	// 2. If server drops ICMP, try real TLS handshake for TCP/TLS protocols
+	if !isUDP && node.Port > 0 {
+		if tlsPing := PingTLS(node.Server, node.Port, node.SNI, timeout); tlsPing > 0 {
+			return tlsPing
+		}
+	}
+
+	// 3. Last-resort TCP connect when TUN is inactive (ignoring fake <=2ms local SYN-ACKs on public hosts)
+	if !tunActive && node.Port > 0 {
+		if tcpPing := PingAddress(node.Server, node.Port, timeout); tcpPing > 2 || (tcpPing > 0 && isLocalHost(node.Server)) {
 			return tcpPing
 		}
 	}
 
-	// 3. Fallback to ICMP ping if TCP handshake failed or timed out
-	return PingICMP(node.Server, timeout)
+	return 0
 }
 
 // PingNodeDeep is an alias to PingNode for backward compatibility
@@ -65,20 +127,61 @@ func PingNodeDeep(node models.Node, timeout time.Duration) int {
 
 // PingAll pings all nodes concurrently with protocol-aware verification
 func PingAll(nodes []models.Node) map[string]int {
-	results := make(map[string]int)
+	return PingAllWithMode(nodes, false)
+}
+
+// PingAllWithMode pings all nodes concurrently, avoiding fake 1ms gVisor TCP SYN-ACKs
+// and deduplicating ICMP probes per unique server host to prevent kernel ICMP rate-limiting.
+func PingAllWithMode(nodes []models.Node, tunActive bool) map[string]int {
+	results := make(map[string]int, len(nodes))
+	if len(nodes) == 0 {
+		return results
+	}
+
+	// 1. Probe each unique server host once via ICMP concurrently
+	uniqueHosts := make(map[string]struct{})
+	for _, n := range nodes {
+		if h := strings.ToLower(strings.TrimSpace(n.Server)); h != "" {
+			uniqueHosts[h] = struct{}{}
+		}
+	}
+
+	icmpResults := make(map[string]int, len(uniqueHosts))
+	var icmpMu sync.Mutex
+	var icmpWG sync.WaitGroup
+	sem := make(chan struct{}, 20)
+
+	for host := range uniqueHosts {
+		icmpWG.Add(1)
+		go func(h string) {
+			defer icmpWG.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			ms := PingICMP(h, 2000*time.Millisecond)
+			icmpMu.Lock()
+			icmpResults[h] = ms
+			icmpMu.Unlock()
+		}(host)
+	}
+	icmpWG.Wait()
+
+	// 2. Assign ICMP results; only fall back to TLS/TCP for hosts that blocked ICMP
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 
-	sem := make(chan struct{}, 20) // Limit concurrency to 20 sockets
-
 	for _, n := range nodes {
+		hostKey := strings.ToLower(strings.TrimSpace(n.Server))
+		if ms := icmpResults[hostKey]; ms > 0 {
+			results[n.ID] = ms
+			continue
+		}
 		wg.Add(1)
 		go func(node models.Node) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			p := PingNode(node, 2000*time.Millisecond)
+			p := PingNodeWithMode(node, 2000*time.Millisecond, tunActive)
 			mu.Lock()
 			results[node.ID] = p
 			mu.Unlock()
