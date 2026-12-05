@@ -9,6 +9,7 @@ import (
 )
 
 const ClashSecret = "vibe_internal_clash_secret_9090"
+const ProbePort = 10809
 
 var bypassRUDomains = []string{
 	".ru", ".su", ".xn--p1ai", ".рф",
@@ -402,6 +403,21 @@ func (b *ConfigBuilder) GenerateConfig(
 		{"action": "hijack-dns", "protocol": []string{"dns"}},
 		{"action": "hijack-dns", "port": []int{53}},
 	}
+	if settings.BlockIPv6 {
+		routeRules = append(routeRules, map[string]interface{}{
+			"action":     "reject",
+			"ip_version": 6,
+		})
+	}
+	probeOutbound := targetOutbound
+	if mode == "direct" {
+		probeOutbound = "direct"
+	}
+	routeRules = append(routeRules, map[string]interface{}{
+		"action":   "route",
+		"inbound":  []string{"internal-probe"},
+		"outbound": probeOutbound,
+	})
 
 	// 2. Exclude VPN server IP and domain from tunnel to prevent routing loop
 	if len(bypassDomains) > 0 {
@@ -567,7 +583,7 @@ func (b *ConfigBuilder) GenerateConfig(
 	// direct traffic keeps QUIC (a global block broke Chromium/Electron apps with ERR_QUIC_PROTOCOL_ERROR).
 	var withQUICBlock []map[string]interface{}
 	for _, r := range routeRules {
-		if r["action"] == "route" && r["outbound"] == targetOutbound {
+		if r["action"] == "route" && r["outbound"] == targetOutbound && r["inbound"] == nil {
 			block := map[string]interface{}{}
 			for k, v := range r {
 				block[k] = v
@@ -708,6 +724,11 @@ func (b *ConfigBuilder) GenerateConfig(
 		finalRoute = "block"
 	}
 
+	dnsStrategy := "prefer_ipv4"
+	if settings.BlockIPv6 {
+		dnsStrategy = "ipv4_only"
+	}
+
 	config := map[string]interface{}{
 		"log": map[string]interface{}{
 			"level":     "info",
@@ -717,7 +738,7 @@ func (b *ConfigBuilder) GenerateConfig(
 			"servers":  dnsServers,
 			"rules":    dnsRules,
 			"final":    finalDNS,
-			"strategy": "prefer_ipv4",
+			"strategy": dnsStrategy,
 		},
 		"inbounds": []map[string]interface{}{
 			{
@@ -730,6 +751,12 @@ func (b *ConfigBuilder) GenerateConfig(
 				"strict_route":             settings.StrictRoute || settings.KillSwitch,
 				"endpoint_independent_nat": true,
 				"stack":                    "mixed",
+			},
+			{
+				"type":        "mixed",
+				"tag":         "internal-probe",
+				"listen":      "127.0.0.1",
+				"listen_port": ProbePort,
 			},
 		},
 		"outbounds": outbounds,

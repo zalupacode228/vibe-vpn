@@ -13,6 +13,8 @@ export function AddPresetList(arg1:string):Promise<models.CustomList>;
 
 export function AddSubscription(arg1:string,arg2:string):Promise<Array<models.Node>>;
 
+export function CheckPublicIP():Promise<{[key: string]: any}>;
+
 export function CheckUpdate():Promise<models.UpdateInfo>;
 
 export function CheckVPNConflicts():Promise<Array<string>>;
@@ -96,6 +98,8 @@ export function SelectGeoRuleFile():Promise<string>;
 export function SelectWarpConfigFile():Promise<main.FileResult>;
 
 export function SetActiveNodeID(arg1:string):Promise<void>;
+
+export function SetTheme(arg1:string):Promise<void>;
 
 export function TestWebLatency():Promise<Record<string, any>>;
 

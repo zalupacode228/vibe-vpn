@@ -22,6 +22,10 @@ export function AddSubscription(arg1, arg2) {
   return window['go']['main']['App']['AddSubscription'](arg1, arg2);
 }
 
+export function CheckPublicIP() {
+  return window['go']['main']['App']['CheckPublicIP']();
+}
+
 export function CheckUpdate() {
   return window['go']['main']['App']['CheckUpdate']();
 }
@@ -188,6 +192,10 @@ export function SelectWarpConfigFile() {
 
 export function SetActiveNodeID(arg1) {
   return window['go']['main']['App']['SetActiveNodeID'](arg1);
+}
+
+export function SetTheme(arg1) {
+  return window['go']['main']['App']['SetTheme'](arg1);
 }
 
 export function TestWebLatency() {

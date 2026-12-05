@@ -470,3 +470,69 @@ func TestQUICBlockedOnlyForProxiedTraffic(t *testing.T) {
 		t.Fatal("no QUIC block for proxied traffic")
 	}
 }
+
+func TestGenerateConfigBlockIPv6AndInternalProbe(t *testing.T) {
+	b := NewConfigBuilder()
+	node := &models.Node{Protocol: "vless", Server: "1.1.1.1", Port: 443, UUID: "00000000-0000-0000-0000-000000000000"}
+	cfgBytes, err := b.GenerateConfig("whitelist", nil, node, models.Settings{
+		SplitMode: "whitelist",
+		BlockIPv6: true,
+		MTU:       1400,
+	})
+	if err != nil {
+		t.Fatalf("GenerateConfig error: %v", err)
+	}
+
+	var cfg struct {
+		DNS struct {
+			Strategy string `json:"strategy"`
+		} `json:"dns"`
+		Inbounds []map[string]interface{} `json:"inbounds"`
+		Route    struct {
+			Rules []map[string]interface{} `json:"rules"`
+		} `json:"route"`
+	}
+	if err := json.Unmarshal(cfgBytes, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DNS.Strategy != "ipv4_only" {
+		t.Fatalf("expected dns strategy ipv4_only, got %q", cfg.DNS.Strategy)
+	}
+
+	hasProbeInbound := false
+	for _, in := range cfg.Inbounds {
+		if in["tag"] == "internal-probe" {
+			hasProbeInbound = true
+			break
+		}
+	}
+	if !hasProbeInbound {
+		t.Fatal("missing internal-probe inbound")
+	}
+
+	hasIPv6Reject := false
+	hasProbeRoute := false
+	for _, r := range cfg.Route.Rules {
+		if r["action"] == "reject" && r["ip_version"] == float64(6) {
+			hasIPv6Reject = true
+		}
+		if ins, ok := r["inbound"].([]interface{}); ok && len(ins) > 0 && ins[0] == "internal-probe" && r["outbound"] == "proxy-out" {
+			hasProbeRoute = true
+		}
+	}
+	if !hasIPv6Reject || !hasProbeRoute {
+		t.Fatalf("expected ipv6Reject=%v probeRoute=%v", hasIPv6Reject, hasProbeRoute)
+	}
+
+	sbPath := filepath.Join(os.Getenv("APPDATA"), "VPN", "core", "sing-box.exe")
+	if _, err := os.Stat(sbPath); err == nil {
+		tmpFile := filepath.Join(os.TempDir(), "test_block_ipv6_probe.json")
+		if err := os.WriteFile(tmpFile, cfgBytes, 0644); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Remove(tmpFile)
+		if out, err := exec.Command(sbPath, "check", "-c", tmpFile).CombinedOutput(); err != nil {
+			t.Fatalf("sing-box check failed: %v\nOutput: %s\nConfig:\n%s", err, string(out), string(cfgBytes))
+		}
+	}
+}

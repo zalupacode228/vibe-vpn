@@ -103,6 +103,7 @@ type AppRule struct {
 
 type Settings struct {
 	Language       string       `json:"language,omitempty"`
+	Theme          string       `json:"theme,omitempty"`
 	SplitMode      string       `json:"split_mode"`
 	ActiveNodeID   string       `json:"active_node_id,omitempty"`
 	PrivacyBlur    bool         `json:"privacy_blur"`
@@ -122,6 +123,7 @@ type Settings struct {
 	AutoUpdateSubs         bool         `json:"auto_update_subs"`
 	AutoUpdateIntervalHours int         `json:"auto_update_interval_hours,omitempty"`
 	KillSwitch             bool         `json:"kill_switch"`
+	BlockIPv6              bool         `json:"block_ipv6"`
 	WarpDetour             bool         `json:"warp_detour"`
 }
 

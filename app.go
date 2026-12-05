@@ -32,7 +32,7 @@ import (
 	"vibe-go/pkg/warp"
 )
 
-const AppVersion = "v1.1.8"
+const AppVersion = "v1.1.9"
 
 //go:embed assets/core/sing-box.exe assets/core/wintun.dll
 var embeddedCore embed.FS
@@ -163,6 +163,7 @@ func (a *App) startup(ctx context.Context) {
 	})
 	if err == nil {
 		a.tray = t
+		a.tray.SetTheme(settings.Theme)
 		a.updateTrayStatus()
 	}
 	go a.startSubscriptionAutoUpdater()
@@ -306,6 +307,9 @@ func (a *App) SaveSettings(settings models.Settings) error {
 
 	err := a.storage.SaveSettings(settings)
 	if err == nil {
+		if oldSettings.Theme != settings.Theme && a.tray != nil {
+			a.tray.SetTheme(settings.Theme)
+		}
 		a.updateTrayStatus()
 		if oldSettings.RemoteDNS != settings.RemoteDNS ||
 			oldSettings.DirectDNS != settings.DirectDNS ||
@@ -313,11 +317,24 @@ func (a *App) SaveSettings(settings models.Settings) error {
 			oldSettings.BypassLAN != settings.BypassLAN ||
 			oldSettings.StrictRoute != settings.StrictRoute ||
 			oldSettings.KillSwitch != settings.KillSwitch ||
+			oldSettings.BlockIPv6 != settings.BlockIPv6 ||
 			oldSettings.WarpDetour != settings.WarpDetour {
 			a.scheduleConfigReload()
 		}
 	}
 	return err
+}
+
+func (a *App) SetTheme(theme string) error {
+	s := a.storage.LoadSettings()
+	s.Theme = theme
+	if err := a.storage.SaveSettings(s); err != nil {
+		return err
+	}
+	if a.tray != nil {
+		a.tray.SetTheme(theme)
+	}
+	return nil
 }
 
 func (a *App) GetSystemLanguage() string {
@@ -861,6 +878,9 @@ func (a *App) ToggleSmartRule(key string, val bool) error {
 		needsReload = true
 	case "kill_switch":
 		s.KillSwitch = val
+		needsReload = true
+	case "block_ipv6":
+		s.BlockIPv6 = val
 		needsReload = true
 	case "warp_detour":
 		s.WarpDetour = val
@@ -1855,6 +1875,78 @@ func (a *App) TestWebLatency() map[string]interface{} {
 		"code":    code,
 		"target":  "Cloudflare",
 		"time_ms": int(time.Since(start).Milliseconds()),
+	}
+}
+
+// CheckPublicIP detects the current exit IP and country (routed through internal-probe SOCKS5 when VPN is active).
+func (a *App) CheckPublicIP() map[string]interface{} {
+	viaVPN := a.controller.IsRunning()
+	client := &http.Client{Timeout: 5 * time.Second}
+	if viaVPN {
+		proxyURL := &url.URL{
+			Scheme: "socks5",
+			Host:   fmt.Sprintf("127.0.0.1:%d", singbox.ProbePort),
+		}
+		client.Transport = &http.Transport{
+			Proxy: http.ProxyURL(proxyURL),
+		}
+	}
+
+	req, err := http.NewRequest("GET", "https://ipwho.is/", nil)
+	if err == nil {
+		req.Header.Set("User-Agent", "VibeVPN-Client")
+		if resp, err := client.Do(req); err == nil {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				var data struct {
+					Success     bool   `json:"success"`
+					IP          string `json:"ip"`
+					Country     string `json:"country"`
+					CountryCode string `json:"country_code"`
+					Connection  struct {
+						ISP string `json:"isp"`
+					} `json:"connection"`
+				}
+				if json.Unmarshal(body, &data) == nil && data.Success && data.IP != "" {
+					return map[string]interface{}{
+						"ok":           true,
+						"ip":           data.IP,
+						"country":      data.Country,
+						"country_code": data.CountryCode,
+						"isp":          data.Connection.ISP,
+						"via_vpn":      viaVPN,
+					}
+				}
+			}
+		}
+	}
+
+	// Fallback to ipify
+	req2, err := http.NewRequest("GET", "https://api.ipify.org?format=json", nil)
+	if err != nil {
+		return map[string]interface{}{"ok": false, "error": err.Error(), "via_vpn": viaVPN}
+	}
+	resp2, err := client.Do(req2)
+	if err != nil {
+		return map[string]interface{}{"ok": false, "error": err.Error(), "via_vpn": viaVPN}
+	}
+	body2, _ := io.ReadAll(io.LimitReader(resp2.Body, 4096))
+	resp2.Body.Close()
+
+	var ipify struct {
+		IP string `json:"ip"`
+	}
+	if err := json.Unmarshal(body2, &ipify); err != nil || ipify.IP == "" {
+		return map[string]interface{}{"ok": false, "error": "не удалось определить IP", "via_vpn": viaVPN}
+	}
+	return map[string]interface{}{
+		"ok":           true,
+		"ip":           ipify.IP,
+		"country":      "",
+		"country_code": "",
+		"isp":          "",
+		"via_vpn":      viaVPN,
 	}
 }
 
