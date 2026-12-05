@@ -436,3 +436,37 @@ func TestCustomListDomainMatchersSingboxCheck(t *testing.T) {
 		}
 	}
 }
+
+func TestQUICBlockedOnlyForProxiedTraffic(t *testing.T) {
+	b := NewConfigBuilder()
+	node := &models.Node{Protocol: "vless", Server: "1.1.1.1", Port: 443, UUID: "00000000-0000-0000-0000-000000000000"}
+	rules := []models.AppRule{{Name: "Discord.exe", Enabled: true}}
+	cfgBytes, err := b.GenerateConfig("whitelist", rules, node, models.Settings{SplitMode: "whitelist"})
+	if err != nil {
+		t.Fatalf("GenerateConfig error: %v", err)
+	}
+	var cfg struct {
+		Route struct {
+			Rules []map[string]interface{} `json:"rules"`
+		} `json:"route"`
+	}
+	if err := json.Unmarshal(cfgBytes, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	var blocks int
+	for i, r := range cfg.Route.Rules {
+		if r["action"] != "reject" || r["network"] == nil {
+			continue
+		}
+		blocks++
+		if r["process_name"] == nil && r["domain_suffix"] == nil {
+			t.Fatalf("QUIC block without matcher would hit direct traffic: %v", r)
+		}
+		if next := cfg.Route.Rules[i+1]; next["outbound"] != "proxy-out" {
+			t.Fatalf("QUIC block not followed by proxy rule: %v", next)
+		}
+	}
+	if blocks == 0 {
+		t.Fatal("no QUIC block for proxied traffic")
+	}
+}

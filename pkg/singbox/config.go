@@ -396,12 +396,11 @@ func (b *ConfigBuilder) GenerateConfig(
 		}
 	}
 
-	// 1. Base route rules: Sniffing, DNS Hijacking, QUIC Block
+	// 1. Base route rules: Sniffing, DNS Hijacking (QUIC block is added per proxied rule below)
 	routeRules := []map[string]interface{}{
 		{"action": "sniff"},
 		{"action": "hijack-dns", "protocol": []string{"dns"}},
 		{"action": "hijack-dns", "port": []int{53}},
-		{"action": "reject", "port": []int{443}, "network": []string{"udp"}},
 	}
 
 	// 2. Exclude VPN server IP and domain from tunnel to prevent routing loop
@@ -563,6 +562,25 @@ func (b *ConfigBuilder) GenerateConfig(
 			"outbound": "direct",
 		})
 	}
+
+	// Block QUIC only for proxied traffic so browsers fall back to TCP through the tunnel;
+	// direct traffic keeps QUIC (a global block broke Chromium/Electron apps with ERR_QUIC_PROTOCOL_ERROR).
+	var withQUICBlock []map[string]interface{}
+	for _, r := range routeRules {
+		if r["action"] == "route" && r["outbound"] == targetOutbound {
+			block := map[string]interface{}{}
+			for k, v := range r {
+				block[k] = v
+			}
+			delete(block, "outbound")
+			block["action"] = "reject"
+			block["network"] = []string{"udp"}
+			block["port"] = []int{443}
+			withQUICBlock = append(withQUICBlock, block)
+		}
+		withQUICBlock = append(withQUICBlock, r)
+	}
+	routeRules = withQUICBlock
 
 	// DNS Rules
 	var dnsRules []map[string]interface{}
