@@ -26,6 +26,10 @@
 
 <div align="center">
 
+<img src="assets/screenshots/themes_showcase.png?v=1.1.9" width="856" alt="VibeVPN Themes"/>
+
+<br/><br/>
+
 | **Dashboard (Connection & Telemetry)** | **Servers & Nodes (Subscriptions & Ping)** |
 |:---:|:---:|
 | <img src="assets/screenshots/dashboard_en.png?v=1.0.7" width="420" alt="Dashboard"/> | <img src="assets/screenshots/nodes_en.png?v=1.0.7" width="420" alt="Nodes"/> |
