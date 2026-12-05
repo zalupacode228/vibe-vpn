@@ -184,6 +184,9 @@
                   <button id="btn-web-test" class="btn-micro-test" title="Реальный тест веб-доступности (HTTP 204)">
                     <span data-i18n="btn_web_test">Веб</span>
                   </button>
+                  <button id="btn-ip-check" class="btn-micro-test" title="Проверить внешний IP и страну">
+                    <span>IP</span>
+                  </button>
                   <button id="dash-eye-btn" class="eye-btn" title="Режим анонимности: скрыть / показать сервер и IP">
                     <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg>
                   </button>
@@ -546,6 +549,20 @@
               <option value="en" data-i18n="lang_en">English (US)</option>
             </select>
           </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-label" data-i18n="settings_theme_label">Тема оформления</div>
+              <div class="setting-desc" data-i18n="settings_theme_desc">Меняет палитру интерфейса, иконку окна и значок в системном трее</div>
+            </div>
+            <select id="set-theme" class="setting-select">
+              <option value="classic" data-i18n="theme_classic">Классическая</option>
+              <option value="matte">Pure Matte Monochrome</option>
+              <option value="gunmetal">Gunmetal Minimal</option>
+              <option value="oled">Pitch Black OLED</option>
+              <option value="frost">Obsidian Frost</option>
+            </select>
+          </div>
         </div>
 
         <div class="card">
@@ -580,6 +597,17 @@
             </div>
             <label class="m3-switch">
               <input id="set-killswitch" type="checkbox"/>
+              <span class="switch-slider"></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-label" data-i18n="settings_block_ipv6">Блокировка IPv6 (Защита от утечек)</div>
+              <div class="setting-desc" data-i18n="settings_block_ipv6_desc">Отключает IPv6 и AAAA-запросы, чтобы провайдерский IPv6 не утекал мимо туннеля</div>
+            </div>
+            <label class="m3-switch">
+              <input id="set-block-ipv6" type="checkbox"/>
               <span class="switch-slider"></span>
             </label>
           </div>

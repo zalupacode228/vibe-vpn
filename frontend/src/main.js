@@ -10,6 +10,7 @@ import {
   GetNodes,
   GetActiveNodeID,
   SetActiveNodeID,
+  SetTheme,
   GenerateWarp,
   AddManualNode,
   DeleteNode,
@@ -50,6 +51,7 @@ import {
   GenerateRandomHWID,
   GetDefaultHWID,
   TestWebLatency,
+  CheckPublicIP,
   SelectFastestNode,
   ToggleWarpDetour,
   ToggleKillSwitch,
@@ -412,6 +414,7 @@ document.getElementById('set-privacy-blur')?.addEventListener('change', async (e
 
 // Bind Web Latency Test & Hero WARP Detour
 document.getElementById('btn-web-test')?.addEventListener('click', handleWebTest);
+document.getElementById('btn-ip-check')?.addEventListener('click', handlePublicIPCheck);
 document.getElementById('btn-hero-warp-detour')?.addEventListener('click', handleWarpDetourToggle);
 
 // Bind Backup & Restore Profile
@@ -536,6 +539,30 @@ async function handleWebTest() {
     }
   } catch (err) {
     showToast(`${t('web_test_fail')}: ${err}`);
+  } finally {
+    if (btn) btn.classList.remove('loading');
+  }
+}
+
+async function handlePublicIPCheck() {
+  const btn = document.getElementById('btn-ip-check');
+  if (btn) btn.classList.add('loading');
+  showToast(t('ip_checking', 'Проверка внешнего IP...'));
+  try {
+    const res = await CheckPublicIP();
+    if (res && res.ok && res.ip) {
+      const ipDisplay = state.settings.privacy_blur
+        ? res.ip.replace(/^(\d+\.\d+\.)\d+\.\d+$/, '$1*.*')
+        : res.ip;
+      const loc = [res.country_code, res.country].filter(Boolean).join(' · ');
+      const via = res.via_vpn ? 'VPN' : 'Direct';
+      showToast(`${via}: ${ipDisplay}${loc ? ' (' + loc + ')' : ''}`);
+    } else {
+      const errMsg = res && res.error ? res.error : '';
+      showToast(`${t('ip_check_fail', 'Не удалось определить внешний IP')}${errMsg ? ': ' + errMsg : ''}`);
+    }
+  } catch (err) {
+    showToast(`${t('ip_check_fail', 'Не удалось определить внешний IP')}: ${err}`);
   } finally {
     if (btn) btn.classList.remove('loading');
   }
@@ -1040,8 +1067,22 @@ function drawCanvasGraph() {
     ctx.stroke();
   }
 
-  renderLine(state.speedHistory.down, '#00C853', 'rgba(0, 200, 83, 0.15)');
-  renderLine(state.speedHistory.up, '#D0BCFF', 'rgba(208, 188, 255, 0.12)');
+  const cs = getComputedStyle(document.documentElement);
+  const downColor = cs.getPropertyValue('--success').trim() || '#00C853';
+  const upColor = cs.getPropertyValue('--primary').trim() || '#D0BCFF';
+  const upRgb = cs.getPropertyValue('--primary-rgb').trim() || '208, 188, 255';
+  renderLine(state.speedHistory.down, downColor, 'rgba(0, 200, 83, 0.15)');
+  renderLine(state.speedHistory.up, upColor, `rgba(${upRgb}, 0.12)`);
+}
+
+function applyTheme(theme) {
+  const tName = theme || 'classic';
+  if (tName === 'classic') {
+    document.documentElement.removeAttribute('data-theme');
+  } else {
+    document.documentElement.setAttribute('data-theme', tName);
+  }
+  drawCanvasGraph();
 }
 
 // ==================== ROUTING SUBTABS ====================
@@ -2657,10 +2698,16 @@ async function loadSettingsPage() {
     if (setLanguageEl) {
       setLanguageEl.value = state.settings.language || 'auto';
     }
+    const setThemeEl = document.getElementById('set-theme');
+    if (setThemeEl) {
+      setThemeEl.value = state.settings.theme || 'classic';
+    }
     document.getElementById('set-bypass-lan').checked = !!state.settings.bypass_lan;
     document.getElementById('set-strict-route').checked = !!state.settings.strict_route;
     const ksEl = document.getElementById('set-killswitch');
     if (ksEl) ksEl.checked = !!state.settings.kill_switch;
+    const ipv6El = document.getElementById('set-block-ipv6');
+    if (ipv6El) ipv6El.checked = !!state.settings.block_ipv6;
     const wdEl = document.getElementById('set-warp-detour');
     if (wdEl) wdEl.checked = !!state.settings.warp_detour;
     const asEl = document.getElementById('set-auto-subs');
@@ -2698,10 +2745,16 @@ document.getElementById('btn-save-settings').addEventListener('click', async () 
     if (setLanguageEl) {
       state.settings.language = setLanguageEl.value;
     }
+    const setThemeEl = document.getElementById('set-theme');
+    if (setThemeEl) {
+      state.settings.theme = setThemeEl.value;
+    }
     state.settings.bypass_lan = document.getElementById('set-bypass-lan').checked;
     state.settings.strict_route = document.getElementById('set-strict-route').checked;
     const ksEl = document.getElementById('set-killswitch');
     if (ksEl) state.settings.kill_switch = ksEl.checked;
+    const ipv6El = document.getElementById('set-block-ipv6');
+    if (ipv6El) state.settings.block_ipv6 = ipv6El.checked;
     const wdEl = document.getElementById('set-warp-detour');
     if (wdEl) state.settings.warp_detour = wdEl.checked;
     const asEl = document.getElementById('set-auto-subs');
@@ -2723,6 +2776,7 @@ document.getElementById('btn-save-settings').addEventListener('click', async () 
     }
 
     await SaveSettings(state.settings);
+    applyTheme(state.settings.theme);
     const eff = getEffectiveLanguage(state.settings.language, detectedSystemLanguage);
     applyLanguage(eff);
     updateStatusUI();
@@ -2764,6 +2818,16 @@ document.getElementById('set-killswitch')?.addEventListener('change', async (e) 
   state.settings.kill_switch = val;
   try {
     await ToggleSmartRule('kill_switch', val);
+  } catch (err) {
+    showToast(`${t('settings_error_save', 'Ошибка сохранения')}: ${err}`);
+  }
+});
+
+document.getElementById('set-block-ipv6')?.addEventListener('change', async (e) => {
+  const val = e.target.checked;
+  state.settings.block_ipv6 = val;
+  try {
+    await ToggleSmartRule('block_ipv6', val);
   } catch (err) {
     showToast(`${t('settings_error_save', 'Ошибка сохранения')}: ${err}`);
   }
@@ -3277,6 +3341,23 @@ async function initApp() {
     }
     const effectiveLang = getEffectiveLanguage(state.settings.language, detectedSystemLanguage);
     applyLanguage(effectiveLang);
+    applyTheme(state.settings.theme || 'classic');
+
+    // Bind theme selector in settings
+    const setThemeEl = document.getElementById('set-theme');
+    if (setThemeEl) {
+      setThemeEl.value = state.settings.theme || 'classic';
+      setThemeEl.addEventListener('change', async () => {
+        state.settings.theme = setThemeEl.value;
+        applyTheme(state.settings.theme);
+        try {
+          await SetTheme(state.settings.theme);
+          showToast(t('toast_theme_changed', 'Тема оформления изменена'));
+        } catch (e) {
+          console.warn('Auto-save theme failed:', e);
+        }
+      });
+    }
 
     // Bind language selector in settings
     const setLanguageEl = document.getElementById('set-language');

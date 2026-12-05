@@ -49,6 +49,7 @@ func (s *Storage) LoadSettings() models.Settings {
 
 	defaultSettings := models.Settings{
 		Language:       "auto",
+		Theme:          "classic",
 		SplitMode:      "whitelist",
 		PrivacyBlur:    false,
 		AutoStart:      false,
@@ -79,6 +80,9 @@ func (s *Storage) LoadSettings() models.Settings {
 	}
 	if loaded.Language == "" {
 		loaded.Language = "auto"
+	}
+	if loaded.Theme == "" {
+		loaded.Theme = "classic"
 	}
 	if loaded.SplitMode == "" {
 		loaded.SplitMode = "whitelist"
@@ -113,6 +117,7 @@ func (s *Storage) SaveSettings(settings models.Settings) error {
 	}
 
 	existing["language"] = settings.Language
+	existing["theme"] = settings.Theme
 	existing["split_mode"] = settings.SplitMode
 	existing["active_node_id"] = settings.ActiveNodeID
 	existing["privacy_blur"] = settings.PrivacyBlur
@@ -128,6 +133,7 @@ func (s *Storage) SaveSettings(settings models.Settings) error {
 	existing["user_agent"] = settings.UserAgent
 	existing["hwid"] = settings.HWID
 	existing["kill_switch"] = settings.KillSwitch
+	existing["block_ipv6"] = settings.BlockIPv6
 	existing["warp_detour"] = settings.WarpDetour
 	existing["auto_update_subs"] = settings.AutoUpdateSubs
 	existing["auto_update_interval_hours"] = settings.AutoUpdateIntervalHours

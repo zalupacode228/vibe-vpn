@@ -44,6 +44,8 @@ var (
 	procCreateBitmap       = modgdi32.NewProc("CreateBitmap")
 	procDeleteObject       = modgdi32.NewProc("DeleteObject")
 
+	procFindWindowW       = moduser32.NewProc("FindWindowW")
+	procSendMessageW      = moduser32.NewProc("SendMessageW")
 	procShell_NotifyIconW = modshell32.NewProc("Shell_NotifyIconW")
 	procExtractIconW      = modshell32.NewProc("ExtractIconW")
 	procGetModuleHandleW  = modkernel32.NewProc("GetModuleHandleW")
@@ -73,6 +75,10 @@ const (
 	TPM_RIGHTBUTTON = 0x0002
 
 	DI_NORMAL = 0x0003
+
+	WM_SETICON = 0x0080
+	ICON_SMALL = 0
+	ICON_BIG   = 1
 
 	ID_SHOW   = 1001
 	ID_EXIT   = 1002
@@ -169,12 +175,16 @@ type ICONINFO struct {
 }
 
 type Tray struct {
-	mu       sync.Mutex
-	hWnd     uintptr
-	hIconOff uintptr
-	hIconOn  uintptr
-	ownsOff  bool
-	nid      NOTIFYICONDATAW
+	mu          sync.Mutex
+	hWnd        uintptr
+	hIconBase   uintptr
+	ownsBase    bool
+	hIconOrigOn uintptr
+	hIconOff    uintptr
+	hIconOn     uintptr
+	ownsTheme   bool
+	connected   bool
+	nid         NOTIFYICONDATAW
 }
 
 var (
@@ -224,8 +234,10 @@ func blendPremul(px []byte, sr, sg, sb, sa float64) {
 	px[3] = byte(a + 0.5)
 }
 
-// createBadgedIcon renders baseIcon into a 32x32 32-bit ARGB icon with an anti-aliased emerald indicator dot.
-func createBadgedIcon(baseIcon uintptr) uintptr {
+// createBadgedIcon renders baseIcon into a 32x32 32-bit ARGB icon.
+// If tintRGB is non-nil, the icon is desaturated and tinted to that RGB color (for monochrome themes).
+// If withBadge is true, an anti-aliased emerald indicator dot is drawn in the bottom-right corner.
+func createStyledIcon(baseIcon uintptr, tintRGB *[3]byte, withBadge bool) uintptr {
 	if baseIcon == 0 {
 		return 0
 	}
@@ -287,33 +299,58 @@ func createBadgedIcon(baseIcon uintptr) uintptr {
 		}
 	}
 
-	// Draw anti-aliased status badge at bottom-right: dark ring (#141218) + emerald fill (#10B981)
-	const (
-		cx      = 25.0
-		cy      = 25.0
-		outerR  = 6.2
-		innerR  = 4.6
-		ringR   = 20.0 / 255.0
-		ringG   = 18.0 / 255.0
-		ringB   = 24.0 / 255.0
-		dotR    = 16.0 / 255.0
-		dotG    = 185.0 / 255.0
-		dotB    = 129.0 / 255.0
-	)
+	// Recolor to monochrome tint while preserving alpha & subtle shading
+	if tintRGB != nil {
+		tr := float64(tintRGB[0]) / 255.0
+		tg := float64(tintRGB[1]) / 255.0
+		tb := float64(tintRGB[2]) / 255.0
+		for i := 0; i < len(pixels); i += 4 {
+			a := float64(pixels[i+3])
+			if a == 0 {
+				continue
+			}
+			// Un-premultiply to compute luminance, then map dark/mid tones to bright monochrome
+			invA := 255.0 / a
+			b := clamp01(float64(pixels[i]) * invA / 255.0)
+			g := clamp01(float64(pixels[i+1]) * invA / 255.0)
+			r := clamp01(float64(pixels[i+2]) * invA / 255.0)
+			lum := 0.299*r + 0.587*g + 0.114*b
+			shade := 0.68 + 0.32*lum
+			pixels[i] = byte(clamp01(tb*shade) * a + 0.5)
+			pixels[i+1] = byte(clamp01(tg*shade) * a + 0.5)
+			pixels[i+2] = byte(clamp01(tr*shade) * a + 0.5)
+		}
+	}
 
-	for y := 17; y < size; y++ {
-		for x := 17; x < size; x++ {
-			dx := float64(x) + 0.5 - cx
-			dy := float64(y) + 0.5 - cy
-			dist := math.Sqrt(dx*dx + dy*dy)
+	if withBadge {
+		// Draw anti-aliased status badge at bottom-right: dark ring (#141218) + emerald fill (#10B981)
+		const (
+			cx     = 25.0
+			cy     = 25.0
+			outerR = 6.2
+			innerR = 4.6
+			ringR  = 20.0 / 255.0
+			ringG  = 18.0 / 255.0
+			ringB  = 24.0 / 255.0
+			dotR   = 16.0 / 255.0
+			dotG   = 185.0 / 255.0
+			dotB   = 129.0 / 255.0
+		)
 
-			covRing := clamp01(outerR - dist + 0.5)
-			if covRing > 0 {
-				idx := (y*size + x) * 4
-				blendPremul(pixels[idx:idx+4], ringR, ringG, ringB, covRing)
-				covDot := clamp01(innerR - dist + 0.5)
-				if covDot > 0 {
-					blendPremul(pixels[idx:idx+4], dotR, dotG, dotB, covDot)
+		for y := 17; y < size; y++ {
+			for x := 17; x < size; x++ {
+				dx := float64(x) + 0.5 - cx
+				dy := float64(y) + 0.5 - cy
+				dist := math.Sqrt(dx*dx + dy*dy)
+
+				covRing := clamp01(outerR - dist + 0.5)
+				if covRing > 0 {
+					idx := (y*size + x) * 4
+					blendPremul(pixels[idx:idx+4], ringR, ringG, ringB, covRing)
+					covDot := clamp01(innerR - dist + 0.5)
+					if covDot > 0 {
+						blendPremul(pixels[idx:idx+4], dotR, dotG, dotB, covDot)
+					}
 				}
 			}
 		}
@@ -464,33 +501,35 @@ func InitTray(
 			0,
 		)
 
-		var hIconOff uintptr
-		ownsOff := false
+		var hIconBase uintptr
+		ownsBase := false
 		if exePath, err := os.Executable(); err == nil {
 			exePtr, _ := syscall.UTF16PtrFromString(exePath)
 			res, _, _ := procExtractIconW.Call(hInst, uintptr(unsafe.Pointer(exePtr)), 0)
 			if res > 1 {
-				hIconOff = res
-				ownsOff = true
+				hIconBase = res
+				ownsBase = true
 			}
 		}
-		if hIconOff == 0 {
-			hIconOff, _, _ = procLoadIconW.Call(0, 32512) // IDI_APPLICATION
+		if hIconBase == 0 {
+			hIconBase, _, _ = procLoadIconW.Call(0, 32512) // IDI_APPLICATION
 		}
-		hIconOn := createBadgedIcon(hIconOff)
+		hIconOrigOn := createStyledIcon(hIconBase, nil, true)
 
 		t.mu.Lock()
 		t.hWnd = hWnd
-		t.hIconOff = hIconOff
-		t.hIconOn = hIconOn
-		t.ownsOff = ownsOff
+		t.hIconBase = hIconBase
+		t.ownsBase = ownsBase
+		t.hIconOrigOn = hIconOrigOn
+		t.hIconOff = hIconBase
+		t.hIconOn = hIconOrigOn
 		t.nid = NOTIFYICONDATAW{
 			cbSize:           uint32(unsafe.Sizeof(NOTIFYICONDATAW{})),
 			hWnd:             hWnd,
 			uID:              1,
 			uFlags:           NIF_MESSAGE | NIF_ICON | NIF_TIP,
 			uCallbackMessage: WM_TRAYICON,
-			hIcon:            hIconOff,
+			hIcon:            hIconBase,
 		}
 		setTipUTF16(&t.nid, tooltip)
 		procShell_NotifyIconW.Call(NIM_ADD, uintptr(unsafe.Pointer(&t.nid)))
@@ -533,6 +572,7 @@ func (t *Tray) UpdateState(connected bool, tooltip string) {
 	if t.hWnd == 0 {
 		return
 	}
+	t.connected = connected
 	icon := t.hIconOff
 	if connected && t.hIconOn != 0 {
 		icon = t.hIconOn
@@ -540,6 +580,79 @@ func (t *Tray) UpdateState(connected bool, tooltip string) {
 	t.nid.hIcon = icon
 	setTipUTF16(&t.nid, tooltip)
 	procShell_NotifyIconW.Call(NIM_MODIFY, uintptr(unsafe.Pointer(&t.nid)))
+}
+
+// SetTheme dynamically recolors the tray icon and main window taskbar icon to match the active UI theme.
+func (t *Tray) SetTheme(theme string) {
+	if t == nil {
+		return
+	}
+
+	var tint *[3]byte
+	switch theme {
+	case "matte":
+		tint = &[3]byte{237, 237, 239}
+	case "gunmetal":
+		tint = &[3]byte{243, 244, 246}
+	case "oled":
+		tint = &[3]byte{255, 255, 255}
+	case "frost":
+		tint = &[3]byte{240, 246, 252}
+	}
+
+	t.mu.Lock()
+	if t.hWnd == 0 {
+		t.mu.Unlock()
+		return
+	}
+
+	if t.ownsTheme {
+		if t.hIconOff != 0 && t.hIconOff != t.hIconBase {
+			procDestroyIcon.Call(t.hIconOff)
+		}
+		if t.hIconOn != 0 && t.hIconOn != t.hIconOrigOn {
+			procDestroyIcon.Call(t.hIconOn)
+		}
+		t.ownsTheme = false
+	}
+
+	if tint == nil {
+		t.hIconOff = t.hIconBase
+		t.hIconOn = t.hIconOrigOn
+	} else {
+		newOff := createStyledIcon(t.hIconBase, tint, false)
+		newOn := createStyledIcon(t.hIconBase, tint, true)
+		if newOff != 0 {
+			t.hIconOff = newOff
+		} else {
+			t.hIconOff = t.hIconBase
+		}
+		if newOn != 0 {
+			t.hIconOn = newOn
+		} else {
+			t.hIconOn = t.hIconOrigOn
+		}
+		t.ownsTheme = true
+	}
+
+	icon := t.hIconOff
+	if t.connected && t.hIconOn != 0 {
+		icon = t.hIconOn
+	}
+	t.nid.hIcon = icon
+	procShell_NotifyIconW.Call(NIM_MODIFY, uintptr(unsafe.Pointer(&t.nid)))
+
+	taskbarIcon := t.hIconOff
+	t.mu.Unlock()
+
+	if taskbarIcon != 0 {
+		wTitle, _ := syscall.UTF16PtrFromString("VPN")
+		hwnd, _, _ := procFindWindowW.Call(0, uintptr(unsafe.Pointer(wTitle)))
+		if hwnd != 0 {
+			procSendMessageW.Call(hwnd, WM_SETICON, ICON_SMALL, taskbarIcon)
+			procSendMessageW.Call(hwnd, WM_SETICON, ICON_BIG, taskbarIcon)
+		}
+	}
 }
 
 // SetTooltip updates the text shown when hovering the tray icon.
@@ -567,12 +680,23 @@ func (t *Tray) Close() {
 		procPostMessageW.Call(t.hWnd, WM_CLOSE, 0, 0)
 		t.hWnd = 0
 	}
-	if t.hIconOn != 0 {
-		procDestroyIcon.Call(t.hIconOn)
-		t.hIconOn = 0
+	if t.ownsTheme {
+		if t.hIconOff != 0 && t.hIconOff != t.hIconBase {
+			procDestroyIcon.Call(t.hIconOff)
+		}
+		if t.hIconOn != 0 && t.hIconOn != t.hIconOrigOn {
+			procDestroyIcon.Call(t.hIconOn)
+		}
+		t.ownsTheme = false
 	}
-	if t.ownsOff && t.hIconOff != 0 {
-		procDestroyIcon.Call(t.hIconOff)
-		t.hIconOff = 0
+	if t.hIconOrigOn != 0 {
+		procDestroyIcon.Call(t.hIconOrigOn)
+		t.hIconOrigOn = 0
 	}
+	if t.ownsBase && t.hIconBase != 0 {
+		procDestroyIcon.Call(t.hIconBase)
+		t.hIconBase = 0
+	}
+	t.hIconOff = 0
+	t.hIconOn = 0
 }
