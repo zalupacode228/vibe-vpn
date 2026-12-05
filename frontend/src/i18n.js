@@ -168,7 +168,7 @@ export const translations = {
     backup_export_success: 'Резервная копия успешно сохранена',
     backup_import_success: 'Профиль успешно импортирован',
     backup_import_error: 'Ошибка при импорте профиля',
-    hero_warp_detour: 'WARP Clean IP',
+    hero_warp_detour: 'WARP Detour',
 
     // Modals - General
     btn_close: 'Закрыть',
@@ -475,7 +475,7 @@ export const translations = {
     backup_export_success: 'Backup profile successfully exported',
     backup_import_success: 'Profile successfully imported',
     backup_import_error: 'Failed to import profile',
-    hero_warp_detour: 'WARP Clean IP',
+    hero_warp_detour: 'WARP Detour',
 
     // Modals - General
     btn_close: 'Close',

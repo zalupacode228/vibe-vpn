@@ -821,8 +821,8 @@ async function updateAdminStatus() {
     badge.style.display = 'inline-flex';
     if (admin) {
       badge.className = 'titlebar-admin-badge is-admin';
-      badge.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16l-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z"/></svg> Admin`;
-      badge.title = 'Приложение запущено с правами администратора';
+      badge.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16l-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z"/></svg>`;
+      badge.title = 'Запущено с правами администратора';
       badge.onclick = null;
     } else {
       badge.className = 'titlebar-admin-badge not-admin';
@@ -1229,7 +1229,23 @@ function updateQuickModeCardUI(mode) {
 function openQuickModeDropdown() {
   if (!quickModeDropdown) return;
   updateQuickModeCardUI(state.settings.split_mode);
+  quickModeDropdown.classList.remove('drop-up');
   quickModeDropdown.style.display = 'block';
+
+  if (quickModeCard) {
+    const cardRect = quickModeCard.getBoundingClientRect();
+    const dropHeight = quickModeDropdown.offsetHeight || 260;
+    const navEl = document.querySelector('.sidebar');
+    const navRect = navEl ? navEl.getBoundingClientRect() : null;
+    const bottomLimit = (navRect && navRect.top > window.innerHeight * 0.5 && navRect.height < 120)
+      ? navRect.top
+      : window.innerHeight;
+    const spaceBelow = bottomLimit - cardRect.bottom - 12;
+    const spaceAbove = cardRect.top - 52;
+    if (spaceBelow < dropHeight && spaceAbove > spaceBelow) {
+      quickModeDropdown.classList.add('drop-up');
+    }
+  }
 }
 
 function closeQuickModeDropdown() {
