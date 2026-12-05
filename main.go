@@ -160,7 +160,7 @@ func main() {
 		Title:            "VPN",
 		Width:            1000,
 		Height:           700,
-		MinWidth:         380,
+		MinWidth:         480,
 		MinHeight:        600,
 		Frameless:         true,
 		HideWindowOnClose: true,
