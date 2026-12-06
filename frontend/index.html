@@ -23,9 +23,9 @@
       <div id="header-update-badge" class="titlebar-update-badge" style="display: none;" title="Нажмите, чтобы перейти в настройки и обновить">
         <span class="update-badge-content">
           <svg class="update-icon" viewBox="0 0 24 24" fill="currentColor">
-            <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/>
+            <path d="M12 3v10.17l3.59-3.58L17 11l-5 5-5-5 1.41-1.41L11 13.17V3h2zM5 19h14v2H5v-2z"/>
           </svg>
-          <span id="header-update-text">Обновление</span>
+          <span id="header-update-text" class="update-badge-text">Обновление</span>
         </span>
         <button id="btn-dismiss-header-update" class="update-dismiss-btn" type="button" title="Скрыть уведомление">
           <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -149,68 +149,78 @@
           </div>
         </div>
 
-        <!-- 2x2 Telemetry Grid -->
-        <div class="telemetry-grid">
-          <div class="telemetry-card">
-            <div class="telemetry-icon-box green">
-              <svg class="telemetry-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
-            </div>
-            <div class="telemetry-data">
-              <div class="telemetry-label" data-i18n="downloaded">Скачивание</div>
-              <div id="stat-down-speed" class="telemetry-val tabular">0.0 KB/s</div>
-              <div id="stat-down-total" class="telemetry-sub tabular">Всего: 0 MB</div>
-            </div>
-          </div>
-
-          <div class="telemetry-card">
-            <div class="telemetry-icon-box purple">
-              <svg class="telemetry-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z"/></svg>
-            </div>
-            <div class="telemetry-data">
-              <div class="telemetry-label" data-i18n="uploaded">Отдача</div>
-              <div id="stat-up-speed" class="telemetry-val tabular">0.0 KB/s</div>
-              <div id="stat-up-total" class="telemetry-sub tabular">Всего: 0 MB</div>
-            </div>
-          </div>
-
-          <div class="telemetry-card">
-            <div class="telemetry-icon-box yellow">
-              <svg class="telemetry-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z"/></svg>
-            </div>
-            <div class="telemetry-data">
-              <div style="display: flex; align-items: center; justify-content: space-between;">
-                <div class="telemetry-label" data-i18n="ping_label">Задержка (Пинг)</div>
-                <div style="display: flex; align-items: center; gap: 4px;">
-                  <button id="btn-web-test" class="btn-micro-test" title="Реальный тест веб-доступности (HTTP 204)">
-                    <span data-i18n="btn_web_test">Веб</span>
-                  </button>
-                  <button id="btn-ip-check" class="btn-micro-test" title="Проверить внешний IP и страну">
-                    <span>IP</span>
-                  </button>
-                  <button id="dash-eye-btn" class="eye-btn" title="Режим анонимности: скрыть / показать сервер и IP">
-                    <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg>
-                  </button>
+        <!-- 3A Split Telemetry + Mode Bar -->
+        <div class="telemetry-3a-stack">
+          <div class="telemetry-split-card">
+            <div class="telemetry-split-traffic">
+              <div class="traffic-row">
+                <div class="telemetry-icon-box telemetry-icon-sm green">
+                  <svg class="telemetry-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
+                </div>
+                <div class="traffic-row-metrics">
+                  <div class="traffic-row-top">
+                    <div id="stat-down-speed" class="telemetry-val tabular">0.0 KB/s</div>
+                    <span class="traffic-row-label" data-i18n="downloaded">Скачивание</span>
+                  </div>
+                  <div id="stat-down-total" class="telemetry-sub tabular">Всего: 0 MB</div>
                 </div>
               </div>
-              <div id="stat-ping" class="telemetry-val tabular">— ms</div>
-              <div id="stat-server-ip" class="telemetry-sub tabular privacy-target" title="Нажмите для переключения анонимности">—</div>
+
+              <div class="traffic-row-divider"></div>
+
+              <div class="traffic-row">
+                <div class="telemetry-icon-box telemetry-icon-sm purple">
+                  <svg class="telemetry-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M9 16h6v-6h4l-7-7-7 7h4zm-4 2h14v2H5z"/></svg>
+                </div>
+                <div class="traffic-row-metrics">
+                  <div class="traffic-row-top">
+                    <div id="stat-up-speed" class="telemetry-val tabular">0.0 KB/s</div>
+                    <span class="traffic-row-label" data-i18n="uploaded">Отдача</span>
+                  </div>
+                  <div id="stat-up-total" class="telemetry-sub tabular">Всего: 0 MB</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="telemetry-split-ping">
+              <div class="telemetry-icon-box telemetry-icon-sm yellow">
+                <svg class="telemetry-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z"/></svg>
+              </div>
+              <div class="telemetry-data">
+                <div class="ping-header-row">
+                  <div class="telemetry-label" data-i18n="ping_label">Пинг</div>
+                  <div class="ping-actions">
+                    <button id="btn-web-test" class="btn-micro-test" title="Реальный тест веб-доступности (HTTP 204)">
+                      <span data-i18n="btn_web_test">Веб</span>
+                    </button>
+                    <button id="btn-ip-check" class="btn-micro-test" title="Проверить внешний IP и страну">
+                      <span>IP</span>
+                    </button>
+                    <button id="dash-eye-btn" class="eye-btn" title="Режим анонимности: скрыть / показать сервер и IP">
+                      <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg>
+                    </button>
+                  </div>
+                </div>
+                <div id="stat-ping" class="telemetry-val tabular">— ms</div>
+                <div id="stat-server-ip" class="telemetry-sub tabular privacy-target" title="Нажмите для переключения анонимности">—</div>
+              </div>
             </div>
           </div>
 
-          <div class="telemetry-card interactive-mode-card" id="card-quick-mode" role="button" tabindex="0">
-            <div class="telemetry-icon-box blue" id="quick-mode-icon-box">
+          <div class="telemetry-card interactive-mode-card telemetry-mode-bar" id="card-quick-mode" role="button" tabindex="0">
+            <div class="telemetry-icon-box telemetry-icon-sm blue" id="quick-mode-icon-box">
               <svg class="telemetry-icon" id="quick-mode-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16l-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z"/></svg>
             </div>
-            <div class="telemetry-data">
-              <div class="telemetry-label" style="display: flex; align-items: center; justify-content: space-between;">
-                <span data-i18n="quick_mode_switch">Быстрое переключение режима</span>
-                <span class="quick-mode-switch-btn" id="btn-quick-mode-pill">
-                  <span data-i18n="choose_mode">Выбрать ▾</span>
-                </span>
+            <div class="telemetry-mode-info">
+              <div class="telemetry-label" data-i18n="quick_mode_switch">Быстрое переключение режима</div>
+              <div class="telemetry-mode-value-row">
+                <div id="stat-mode" class="telemetry-val">Только выбранные</div>
+                <div class="telemetry-sub telemetry-mode-subtitle" data-i18n="routes_subtitle">Раздельное туннелирование</div>
               </div>
-              <div id="stat-mode" class="telemetry-val">Только выбранные</div>
-              <div class="telemetry-sub" data-i18n="routes_subtitle">Раздельное туннелирование</div>
             </div>
+            <span class="quick-mode-switch-btn" id="btn-quick-mode-pill">
+              <span data-i18n="choose_mode">Выбрать ▾</span>
+            </span>
 
             <!-- Mode Selector Dropdown Menu -->
             <div id="quick-mode-dropdown" class="quick-mode-dropdown" style="display: none;">
@@ -273,7 +283,9 @@
               <div class="legend-item purple"><span class="legend-dot purple"></span>■ <span data-i18n="uploaded">Исходящий (Up)</span></div>
             </div>
           </div>
-          <canvas id="speed-canvas" class="speed-canvas"></canvas>
+          <div class="chart-canvas-wrap">
+            <canvas id="speed-canvas" class="speed-canvas"></canvas>
+          </div>
         </div>
       </section>
 

@@ -184,6 +184,7 @@ type Tray struct {
 	hIconOn     uintptr
 	ownsTheme   bool
 	connected   bool
+	lastTooltip string
 	nid         NOTIFYICONDATAW
 }
 
@@ -572,7 +573,11 @@ func (t *Tray) UpdateState(connected bool, tooltip string) {
 	if t.hWnd == 0 {
 		return
 	}
+	if t.connected == connected && t.lastTooltip == tooltip {
+		return
+	}
 	t.connected = connected
+	t.lastTooltip = tooltip
 	icon := t.hIconOff
 	if connected && t.hIconOn != 0 {
 		icon = t.hIconOn
@@ -662,9 +667,10 @@ func (t *Tray) SetTooltip(tooltip string) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.hWnd == 0 {
+	if t.hWnd == 0 || t.lastTooltip == tooltip {
 		return
 	}
+	t.lastTooltip = tooltip
 	setTipUTF16(&t.nid, tooltip)
 	procShell_NotifyIconW.Call(NIM_MODIFY, uintptr(unsafe.Pointer(&t.nid)))
 }

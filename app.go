@@ -32,7 +32,7 @@ import (
 	"vibe-go/pkg/warp"
 )
 
-const AppVersion = "v1.1.9"
+const AppVersion = "v1.2.0"
 
 //go:embed assets/core/sing-box.exe assets/core/wintun.dll
 var embeddedCore embed.FS
@@ -165,6 +165,7 @@ func (a *App) startup(ctx context.Context) {
 		a.tray = t
 		a.tray.SetTheme(settings.Theme)
 		a.updateTrayStatus()
+		go a.startTrayTooltipUpdater()
 	}
 	go a.startSubscriptionAutoUpdater()
 }
@@ -383,6 +384,8 @@ func (a *App) SetActiveNodeID(id string) error {
 		_, _, err := a.ToggleVPN(true)
 		return err
 	}
+
+	a.updateTrayStatus()
 
 	return nil
 }
@@ -636,6 +639,12 @@ func (a *App) RefreshSubscription(id string) ([]models.Node, error) {
 		}
 	}
 
+	// Remember previous active node metadata before replacing subscription nodes
+	a.mu.Lock()
+	curID := a.activeNodeID
+	a.mu.Unlock()
+	prevActive := findNodeByID(allNodes, curID)
+
 	var preserved []models.Node
 	for _, n := range allNodes {
 		if n.SubscriptionID != id {
@@ -645,13 +654,24 @@ func (a *App) RefreshSubscription(id string) ([]models.Node, error) {
 	preserved = append(preserved, fetchRes.Nodes...)
 	_ = a.storage.SaveNodes(preserved)
 
-	// Reconcile activeNodeID if node hash changed or fallback to first node
+	// Reconcile activeNodeID: exact/prefix match -> same-name in refreshed sub -> first node in refreshed sub -> preserved[0]
 	a.mu.Lock()
-	curID := a.activeNodeID
+	curID = a.activeNodeID
 	var newActiveID string
 	if matched := findNodeByID(preserved, curID); matched != nil {
 		newActiveID = matched.ID
-	} else if len(preserved) > 0 {
+	} else if prevActive != nil && prevActive.SubscriptionID == id {
+		for i := range fetchRes.Nodes {
+			if strings.EqualFold(strings.TrimSpace(fetchRes.Nodes[i].Name), strings.TrimSpace(prevActive.Name)) {
+				newActiveID = fetchRes.Nodes[i].ID
+				break
+			}
+		}
+		if newActiveID == "" && len(fetchRes.Nodes) > 0 {
+			newActiveID = fetchRes.Nodes[0].ID
+		}
+	}
+	if newActiveID == "" && len(preserved) > 0 {
 		newActiveID = preserved[0].ID
 	}
 	idChanged := newActiveID != "" && newActiveID != curID
@@ -1457,36 +1477,157 @@ func (a *App) ToggleVPN(enabled bool) (bool, string, error) {
 	return true, "Подключено", nil
 }
 
+func trayProtocolLabel(n *models.Node) string {
+	if n == nil {
+		return "—"
+	}
+	if strings.Contains(strings.ToLower(n.Name), "warp") || n.Protocol == "awg" || n.Protocol == "amneziawg" {
+		return "WARP"
+	}
+	if lbl := strings.TrimSpace(n.ProtocolLabel); lbl != "" {
+		upper := strings.ToUpper(lbl)
+		switch {
+		case strings.Contains(upper, "VLESS"):
+			return "VLESS"
+		case strings.Contains(upper, "HYSTERIA"):
+			return "Hysteria2"
+		case strings.Contains(upper, "SHADOWSOCKS"):
+			return "Shadowsocks"
+		default:
+			return lbl
+		}
+	}
+	switch strings.ToLower(n.Protocol) {
+	case "vless":
+		return "VLESS"
+	case "vmess":
+		return "VMess"
+	case "trojan":
+		return "Trojan"
+	case "shadowsocks", "ss":
+		return "Shadowsocks"
+	case "hysteria2", "hy2":
+		return "Hysteria2"
+	case "tuic":
+		return "TUIC"
+	case "wireguard", "wg":
+		return "WireGuard"
+	default:
+		if n.Protocol != "" {
+			return strings.ToUpper(n.Protocol)
+		}
+		return "VPN"
+	}
+}
+
+func traySplitModeLabel(mode string, isEn bool) string {
+	switch mode {
+	case "whitelist":
+		if isEn {
+			return "Whitelist"
+		}
+		return "Только выбранные"
+	case "blacklist":
+		if isEn {
+			return "Blacklist"
+		}
+		return "Кроме выбранных"
+	case "global":
+		if isEn {
+			return "Global"
+		}
+		return "Весь трафик"
+	case "direct":
+		if isEn {
+			return "Direct"
+		}
+		return "Напрямую"
+	default:
+		if isEn {
+			return "Whitelist"
+		}
+		return "Только выбранные"
+	}
+}
+
+func formatTraySpeed(bytesPerSec float64) string {
+	if bytesPerSec < 1024 {
+		return "0 KB/s"
+	}
+	if bytesPerSec < 1024*1024 {
+		kb := bytesPerSec / 1024
+		if kb < 10 {
+			return fmt.Sprintf("%.1f KB/s", kb)
+		}
+		return fmt.Sprintf("%.0f KB/s", kb)
+	}
+	return fmt.Sprintf("%.1f MB/s", bytesPerSec/(1024*1024))
+}
+
+func (a *App) startTrayTooltipUpdater() {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		if a.ctx != nil {
+			select {
+			case <-a.ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		} else {
+			<-ticker.C
+		}
+		if a.controller.IsRunning() {
+			a.updateTrayStatus()
+		}
+	}
+}
+
 func (a *App) updateTrayStatus() {
 	if a.tray == nil {
 		return
 	}
-	connected := a.controller.IsRunning()
+	running, _, down, up, _, _ := a.controller.GetStatus()
 	isEn := a.effectiveLanguage() == "en"
+	settings := a.storage.LoadSettings()
+
+	a.mu.RLock()
+	curID := a.activeNodeID
+	a.mu.RUnlock()
+	nodes := a.storage.LoadNodes()
+	n := findNodeByID(nodes, curID)
+	if n == nil && len(nodes) > 0 {
+		n = &nodes[0]
+	}
+
+	proto := trayProtocolLabel(n)
+	nodeLine := proto
+	if running && n != nil && n.Ping > 0 {
+		nodeLine = fmt.Sprintf("%s (%d ms)", proto, n.Ping)
+	}
+
+	modeLine := traySplitModeLabel(settings.SplitMode, isEn)
+	if settings.WarpDetour {
+		modeLine += " · WARP Detour"
+	}
+
 	var tip string
-	if connected {
+	if running {
 		if isEn {
-			tip = "VibeVPN — Connected"
+			tip = fmt.Sprintf("Connected\nNode: %s\nMode: %s\n↓ %s  ↑ %s",
+				nodeLine, modeLine, formatTraySpeed(float64(down)), formatTraySpeed(float64(up)))
 		} else {
-			tip = "VibeVPN — Подключено"
-		}
-		settings := a.storage.LoadSettings()
-		if !settings.PrivacyBlur {
-			a.mu.RLock()
-			curID := a.activeNodeID
-			a.mu.RUnlock()
-			if n := findNodeByID(a.storage.LoadNodes(), curID); n != nil && strings.TrimSpace(n.Name) != "" {
-				tip += " (" + strings.TrimSpace(n.Name) + ")"
-			}
+			tip = fmt.Sprintf("Подключено\nУзел: %s\nРежим: %s\n↓ %s  ↑ %s",
+				nodeLine, modeLine, formatTraySpeed(float64(down)), formatTraySpeed(float64(up)))
 		}
 	} else {
 		if isEn {
-			tip = "VibeVPN — Disconnected"
+			tip = fmt.Sprintf("Disconnected\nNode: %s\nMode: %s", nodeLine, modeLine)
 		} else {
-			tip = "VibeVPN — Отключено"
+			tip = fmt.Sprintf("Отключено\nУзел: %s\nРежим: %s", nodeLine, modeLine)
 		}
 	}
-	a.tray.UpdateState(connected, tip)
+	a.tray.UpdateState(running, tip)
 }
 
 func (a *App) GetTrafficStats() models.TrafficStats {

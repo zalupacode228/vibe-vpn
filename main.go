@@ -159,9 +159,9 @@ func main() {
 	err := wails.Run(&options.App{
 		Title:            "VPN",
 		Width:            1000,
-		Height:           700,
+		Height:           740,
 		MinWidth:         480,
-		MinHeight:        600,
+		MinHeight:        720,
 		Frameless:         true,
 		HideWindowOnClose: true,
 		StartHidden:       isAutoStart,
