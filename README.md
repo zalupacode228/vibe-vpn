@@ -26,17 +26,17 @@
 
 <div align="center">
 
-<img src="assets/screenshots/themes_showcase.png?v=1.1.9" width="856" alt="Темы оформления VibeVPN"/>
+<img src="assets/screenshots/themes_showcase.png?v=1.2.0" width="856" alt="Темы оформления VibeVPN"/>
 
 <br/><br/>
 
 | **Главный экран (Подключение и трафик)** | **Серверы и Узлы (Списки и пинг)** |
 |:---:|:---:|
-| <img src="assets/screenshots/dashboard_ru.png?v=1.0.7" width="420" alt="Dashboard"/> | <img src="assets/screenshots/nodes_ru.png?v=1.0.7" width="420" alt="Nodes"/> |
+| <img src="assets/screenshots/dashboard_ru.png?v=1.2.0" width="420" alt="Dashboard"/> | <img src="assets/screenshots/nodes_ru.png?v=1.2.0" width="420" alt="Nodes"/> |
 
 | **Универсальный QR-сканер** | **Параметры и настройки клиента** |
 |:---:|:---:|
-| <img src="assets/screenshots/modal_qr_ru.png?v=1.0.7" width="420" alt="QR Modal"/> | <img src="assets/screenshots/settings_ru.png?v=1.0.7" width="420" alt="Settings"/> |
+| <img src="assets/screenshots/modal_qr_ru.png?v=1.2.0" width="420" alt="QR Modal"/> | <img src="assets/screenshots/settings_ru.png?v=1.2.0" width="420" alt="Settings"/> |
 
 </div>
 

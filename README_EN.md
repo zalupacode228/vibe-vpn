@@ -26,17 +26,17 @@
 
 <div align="center">
 
-<img src="assets/screenshots/themes_showcase.png?v=1.1.9" width="856" alt="VibeVPN Themes"/>
+<img src="assets/screenshots/themes_showcase.png?v=1.2.0" width="856" alt="VibeVPN Themes"/>
 
 <br/><br/>
 
 | **Dashboard (Connection & Telemetry)** | **Servers & Nodes (Subscriptions & Ping)** |
 |:---:|:---:|
-| <img src="assets/screenshots/dashboard_en.png?v=1.0.7" width="420" alt="Dashboard"/> | <img src="assets/screenshots/nodes_en.png?v=1.0.7" width="420" alt="Nodes"/> |
+| <img src="assets/screenshots/dashboard_en.png?v=1.2.0" width="420" alt="Dashboard"/> | <img src="assets/screenshots/nodes_en.png?v=1.2.0" width="420" alt="Nodes"/> |
 
 | **QR-Code Multi-Import** | **Client Settings & Preferences** |
 |:---:|:---:|
-| <img src="assets/screenshots/modal_qr_en.png?v=1.0.7" width="420" alt="QR Modal"/> | <img src="assets/screenshots/settings_en.png?v=1.0.7" width="420" alt="Settings"/> |
+| <img src="assets/screenshots/modal_qr_en.png?v=1.2.0" width="420" alt="QR Modal"/> | <img src="assets/screenshots/settings_en.png?v=1.2.0" width="420" alt="Settings"/> |
 
 </div>
 
