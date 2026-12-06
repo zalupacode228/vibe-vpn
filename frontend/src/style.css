@@ -188,12 +188,16 @@ body {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
   pointer-events: none;
 }
 
 .titlebar-icon {
   width: 20px;
   height: 20px;
+  flex-shrink: 0;
   color: var(--primary);
 }
 
@@ -201,6 +205,7 @@ body {
   font-size: 13px;
   font-weight: 700;
   letter-spacing: 0.5px;
+  flex-shrink: 0;
   color: var(--on-surface);
 }
 
@@ -211,6 +216,8 @@ body {
   background-color: var(--bg-surface-highest);
   color: var(--on-surface-variant);
   font-weight: 600;
+  flex-shrink: 0;
+  white-space: nowrap;
   transition: all 0.2s;
 }
 
@@ -222,6 +229,7 @@ body {
 .titlebar-controls {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
   --wails-draggable: no-drag;
 }
 
@@ -408,6 +416,13 @@ body {
 
 .page.active {
   display: block;
+}
+
+#page-dashboard.active {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
 }
 
 .page.slide-forward,
@@ -654,7 +669,155 @@ body {
   transition: transform 0.15s ease, opacity 0.15s ease;
 }
 
-/* 2x2 Telemetry Grid */
+/* 3A Split Telemetry + Mode Bar */
+.telemetry-3a-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.telemetry-split-card {
+  background-color: var(--bg-surface-low);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-md);
+  display: grid;
+  grid-template-columns: 1.08fr 1fr;
+  transition: border-color 0.2s;
+  overflow: hidden;
+}
+
+.telemetry-split-card:hover {
+  border-color: var(--outline);
+}
+
+.telemetry-split-traffic {
+  padding: 12px 18px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+  border-right: 1px solid var(--outline-variant);
+  min-width: 0;
+}
+
+.traffic-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.traffic-row-metrics {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.traffic-row-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.traffic-row-top .telemetry-val {
+  font-size: 18px;
+  line-height: 1.15;
+}
+
+.traffic-row-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--on-surface-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.traffic-row-divider {
+  height: 1px;
+  background-color: var(--outline-variant);
+  opacity: 0.6;
+}
+
+.telemetry-split-ping {
+  padding: 14px 18px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.telemetry-split-ping .telemetry-data {
+  min-width: 0;
+  flex: 1;
+}
+
+.ping-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ping-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.telemetry-icon-box.telemetry-icon-sm {
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+}
+
+.telemetry-icon-box.telemetry-icon-sm .telemetry-icon {
+  width: 18px;
+  height: 18px;
+}
+
+.telemetry-mode-bar {
+  padding: 12px 18px;
+  gap: 14px;
+}
+
+.telemetry-mode-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.telemetry-mode-value-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.telemetry-mode-value-row .telemetry-val {
+  font-size: 16px;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.telemetry-mode-subtitle {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 2x2 Telemetry Grid (legacy fallback) */
 .telemetry-grid {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
@@ -1007,15 +1170,20 @@ body {
   background-color: var(--bg-surface-low);
   border: 1px solid var(--outline-variant);
   border-radius: var(--radius-lg);
-  padding: 16px 20px 20px 20px;
-  margin-bottom: 16px;
+  padding: 14px 18px;
+  margin-bottom: 0;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 145px;
 }
 
 .chart-header {
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
+  flex-shrink: 0;
 }
 
 .chart-legend {
@@ -1043,9 +1211,17 @@ body {
 .legend-dot.green { background-color: var(--success); }
 .legend-dot.purple { background-color: var(--accent-purple); }
 
+.chart-canvas-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 52px;
+}
+
 .speed-canvas {
+  position: absolute;
+  inset: 0;
   width: 100%;
-  height: 120px;
+  height: 100%;
   display: block;
 }
 
@@ -2561,11 +2737,65 @@ body {
     display: flex;
   }
   .content-pane {
-    padding: 16px 14px 20px 14px;
+    padding: 12px 14px 14px 14px;
+  }
+  #page-dashboard .hero-card {
+    margin-bottom: 10px;
+    padding: 14px 16px;
+  }
+  #page-dashboard .sub-traffic-widget,
+  #page-dashboard .telemetry-3a-stack {
+    margin-bottom: 10px;
+    gap: 10px;
   }
   .telemetry-grid {
     grid-template-columns: 1fr;
     gap: 10px;
+  }
+  .telemetry-split-card {
+    grid-template-columns: 1fr 1fr;
+  }
+  .telemetry-split-traffic {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .telemetry-split-ping {
+    padding: 10px 12px;
+    gap: 10px;
+  }
+  .telemetry-split-ping .telemetry-icon-box.telemetry-icon-sm {
+    display: none;
+  }
+  .traffic-row {
+    gap: 8px;
+  }
+  .traffic-row-label {
+    display: none;
+  }
+  .traffic-row-top .telemetry-val,
+  .telemetry-split-ping .telemetry-val {
+    font-size: 16px;
+  }
+  .telemetry-mode-bar {
+    padding: 10px 12px;
+    gap: 10px;
+  }
+  .telemetry-mode-subtitle {
+    display: none;
+  }
+  .titlebar {
+    padding: 0 4px 0 10px;
+  }
+  .titlebar-left {
+    gap: 6px;
+  }
+  .titlebar-badge {
+    padding: 2px 7px;
+    font-size: 10px;
+  }
+  .titlebar-update-badge {
+    padding: 2px 4px 2px 6px;
+    font-size: 10px;
   }
   .mode-grid {
     grid-template-columns: 1fr;
@@ -2630,6 +2860,9 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   padding: 2px 4px 2px 8px;
   border-radius: 12px;
   font-size: 11px;
@@ -2668,11 +2901,20 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.titlebar-update-badge .update-badge-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .titlebar-update-badge .update-icon {
   width: 12px;
   height: 12px;
+  flex-shrink: 0;
   color: var(--primary);
 }
 
@@ -2680,6 +2922,7 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   width: 15px;
   height: 15px;
   border-radius: 50%;

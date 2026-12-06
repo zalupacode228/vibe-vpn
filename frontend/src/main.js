@@ -3413,6 +3413,10 @@ async function initApp() {
       try {
         state.subscriptions = (await GetSubscriptions()) || [];
         state.nodes = (await GetNodes()) || [];
+        const latestActive = await GetActiveNodeID();
+        if (latestActive) {
+          state.activeNodeId = latestActive;
+        }
         renderNodeCategoryTabs();
         renderNodesList();
         updateHeroNodeDisplay();
