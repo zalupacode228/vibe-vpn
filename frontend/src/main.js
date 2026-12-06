@@ -119,14 +119,20 @@ function formatBytes(bytes) {
   return `${(mb / 1024).toFixed(2)} GB`;
 }
 
-function showToast(message) {
+let toastTimer = null;
+function showToast(message, durationMs = 2500) {
   const toast = document.getElementById('toast');
   if (!toast) return;
+  if (toastTimer) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+  }
   toast.innerText = message;
   toast.classList.add('show');
-  setTimeout(() => {
+  toastTimer = setTimeout(() => {
     toast.classList.remove('show');
-  }, 2500);
+    toastTimer = null;
+  }, durationMs);
 }
 
 // ==================== COUNTRY FLAGS & GEO DETECTION ====================
@@ -556,7 +562,7 @@ async function handlePublicIPCheck() {
         : res.ip;
       const loc = [res.country_code, res.country].filter(Boolean).join(' · ');
       const via = res.via_vpn ? 'VPN' : 'Direct';
-      showToast(`${via}: ${ipDisplay}${loc ? ' (' + loc + ')' : ''}`);
+      showToast(`${via}: ${ipDisplay}${loc ? ' (' + loc + ')' : ''}`, 4000);
     } else {
       const errMsg = res && res.error ? res.error : '';
       showToast(`${t('ip_check_fail', 'Не удалось определить внешний IP')}${errMsg ? ': ' + errMsg : ''}`);
