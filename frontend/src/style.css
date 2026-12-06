@@ -675,6 +675,8 @@ body {
   flex-direction: column;
   gap: 12px;
   margin-bottom: 16px;
+  position: relative;
+  z-index: 30;
 }
 
 .telemetry-split-card {
@@ -880,6 +882,7 @@ body {
 .interactive-mode-card {
   cursor: pointer;
   position: relative;
+  z-index: 30;
   user-select: none;
   transition: all 0.22s cubic-bezier(0.2, 0, 0, 1);
 }
@@ -1176,6 +1179,8 @@ body {
   flex-direction: column;
   flex: 1;
   min-height: 145px;
+  position: relative;
+  z-index: 1;
 }
 
 .chart-header {
