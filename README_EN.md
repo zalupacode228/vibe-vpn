@@ -26,7 +26,7 @@
 
 <div align="center">
 
-<img src="assets/screenshots/themes_showcase.png?v=1.2.0" width="856" alt="VibeVPN Themes"/>
+<img src="assets/screenshots/themes_showcase.png?v=1.2.0a" width="856" alt="VibeVPN Themes"/>
 
 <br/><br/>
 
