@@ -3,6 +3,7 @@ package procmon
 import (
 	"os"
 	"runtime/debug"
+	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -40,16 +41,18 @@ func TrimMemory() {
 	type procNode struct {
 		pid    uint32
 		parent uint32
+		name   string
 	}
 	var allProcs []procNode
 
 	ret, _, _ := procProcess32FirstW.Call(snapshot, uintptr(unsafe.Pointer(&entry)))
 	for ret != 0 {
-		allProcs = append(allProcs, procNode{pid: entry.Th32ProcessID, parent: entry.Th32ParentProcessID})
+		exeName := strings.ToLower(syscall.UTF16ToString(entry.SzExeFile[:]))
+		allProcs = append(allProcs, procNode{pid: entry.Th32ProcessID, parent: entry.Th32ParentProcessID, name: exeName})
 		ret, _, _ = procProcess32NextW.Call(snapshot, uintptr(unsafe.Pointer(&entry)))
 	}
 
-	// Recursively collect all descendant processes (children, grandchildren, etc.)
+	// Recursively collect all descendant processes, excluding sing-box.exe so live VPN packet buffers aren't paged out
 	descendants := make(map[uint32]bool)
 	queue := []uint32{myPID}
 
@@ -58,7 +61,7 @@ func TrimMemory() {
 		queue = queue[1:]
 
 		for _, p := range allProcs {
-			if p.parent == curr && !descendants[p.pid] {
+			if p.parent == curr && !descendants[p.pid] && p.name != "sing-box.exe" {
 				descendants[p.pid] = true
 				queue = append(queue, p.pid)
 			}

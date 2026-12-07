@@ -91,6 +91,10 @@ func FetchAndParse(subURL string, subID string, subName string, userAgent string
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("сервер подписки вернул HTTP %d", resp.StatusCode)
+	}
+
 	userinfoHdr := resp.Header.Get("Subscription-Userinfo")
 	if userinfoHdr == "" {
 		userinfoHdr = resp.Header.Get("subscription-userinfo")
@@ -98,7 +102,7 @@ func FetchAndParse(subURL string, subID string, subName string, userAgent string
 	hasUserInfo := strings.TrimSpace(userinfoHdr) != ""
 	u, d, tot, exp := ParseUserInfo(userinfoHdr)
 
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 16*1024*1024))
 	if err != nil {
 		return nil, err
 	}
@@ -106,11 +110,7 @@ func FetchAndParse(subURL string, subID string, subName string, userAgent string
 	content := string(bodyBytes)
 	// Try base64 decode
 	trimmed := strings.TrimSpace(content)
-	if decoded, err := base64.StdEncoding.DecodeString(trimmed); err == nil {
-		content = string(decoded)
-	} else if decoded, err := base64.RawStdEncoding.DecodeString(trimmed); err == nil {
-		content = string(decoded)
-	} else if decoded, err := base64.URLEncoding.DecodeString(trimmed); err == nil {
+	if decoded, err := decodeBase64Any(trimmed); err == nil {
 		content = string(decoded)
 	}
 
@@ -293,6 +293,15 @@ func ParseNodeLink(raw string) *models.Node {
 		node.ServiceName = q.Get("serviceName")
 		node.Mode = q.Get("mode")
 		node.Encryption = q.Get("encryption")
+		node.Insecure = q.Get("insecure") == "1" || strings.EqualFold(q.Get("insecure"), "true") ||
+			q.Get("allowInsecure") == "1" || strings.EqualFold(q.Get("allowInsecure"), "true")
+		if alpnStr := q.Get("alpn"); alpnStr != "" {
+			for _, p := range strings.Split(alpnStr, ",") {
+				if p = strings.TrimSpace(p); p != "" {
+					node.ALPN = append(node.ALPN, p)
+				}
+			}
+		}
 
 		if node.Security == "reality" {
 			node.ProtocolLabel = "VLESS Reality"
@@ -315,7 +324,8 @@ func ParseNodeLink(raw string) *models.Node {
 		node.Path = q.Get("path")
 		node.Host = q.Get("host")
 		node.ServiceName = q.Get("serviceName")
-		node.Insecure = q.Get("insecure") == "1" || q.Get("allowInsecure") == "1"
+		node.Insecure = q.Get("insecure") == "1" || strings.EqualFold(q.Get("insecure"), "true") ||
+			q.Get("allowInsecure") == "1" || strings.EqualFold(q.Get("allowInsecure"), "true")
 		if alpnStr := q.Get("alpn"); alpnStr != "" {
 			for _, p := range strings.Split(alpnStr, ",") {
 				if p = strings.TrimSpace(p); p != "" {
@@ -327,7 +337,11 @@ func ParseNodeLink(raw string) *models.Node {
 
 	case "hysteria2", "hy2":
 		if u.User != nil {
-			node.Password = u.User.Username()
+			if pass, hasPass := u.User.Password(); hasPass {
+				node.Password = u.User.Username() + ":" + pass
+			} else {
+				node.Password = u.User.Username()
+			}
 		}
 		node.SNI = q.Get("sni")
 		node.Obfs = q.Get("obfs")
@@ -335,7 +349,8 @@ func ParseNodeLink(raw string) *models.Node {
 		if node.ObfsPassword == "" {
 			node.ObfsPassword = q.Get("obfs_password")
 		}
-		node.Insecure = q.Get("insecure") == "1" || q.Get("allowInsecure") == "1"
+		node.Insecure = q.Get("insecure") == "1" || strings.EqualFold(q.Get("insecure"), "true") ||
+			q.Get("allowInsecure") == "1" || strings.EqualFold(q.Get("allowInsecure"), "true")
 		if alpnStr := q.Get("alpn"); alpnStr != "" {
 			parts := strings.Split(alpnStr, ",")
 			var alpnList []string
@@ -366,26 +381,41 @@ func ParseNodeLink(raw string) *models.Node {
 					}
 				}
 			}
-		} else if u.Host != "" {
-			// Legacy format: ss://BASE64(method:password@host:port)#name
-			if decoded, err := decodeBase64Any(u.Host); err == nil {
-				if lu, err := url.Parse("ss://" + string(decoded)); err == nil && lu.Hostname() != "" {
-					node.Server = lu.Hostname()
-					if p, err := strconv.Atoi(lu.Port()); err == nil && p > 0 {
-						node.Port = p
-					}
-					if lu.User != nil {
-						node.Encryption = lu.User.Username()
-						node.Password, _ = lu.User.Password()
-					}
-				}
+		} else {
+			// Legacy format: ss://BASE64(method:password@host:port)#name (base64 may contain '/')
+			b64Part := strings.TrimPrefix(rawWithoutFrag, "ss://")
+			b64Part = strings.TrimPrefix(b64Part, "SS://")
+			decoded, err := decodeBase64Any(b64Part)
+			if err != nil {
+				return nil
 			}
+			lu, err := url.Parse("ss://" + string(decoded))
+			if err != nil || lu.Hostname() == "" {
+				return nil
+			}
+			node.Server = lu.Hostname()
+			if p, err := strconv.Atoi(lu.Port()); err == nil && p > 0 {
+				node.Port = p
+			}
+			if name == u.Host || name == "" {
+				node.Name = fmt.Sprintf("%s:%d", node.Server, node.Port)
+			}
+			if lu.User != nil {
+				node.Encryption = lu.User.Username()
+				node.Password, _ = lu.User.Password()
+			}
+			lh := sha256.Sum256([]byte(rawWithoutFrag))
+			node.ID = fmt.Sprintf("ss_%s_%d_%s", node.Server, node.Port, hex.EncodeToString(lh[:4]))
 		}
 
 	case "warp", "wireguard":
 		node.ProtocolLabel = "WARP"
 
 	default:
+		return nil
+	}
+
+	if strings.TrimSpace(node.Server) == "" {
 		return nil
 	}
 

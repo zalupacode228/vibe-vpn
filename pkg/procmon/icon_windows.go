@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"runtime"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -119,6 +120,7 @@ func extractIcon(exePath string) string {
 		uintptr(unsafe.Pointer(&hSmall)),
 		1,
 	)
+	runtime.KeepAlive(p)
 
 	hIcon := hLarge
 	if hIcon == 0 {
@@ -194,13 +196,18 @@ func extractIcon(exePath string) string {
 	}
 	defer procReleaseDC.Call(0, hdc)
 
-	var bmi BITMAPINFOHEADER
-	bmi.BiSize = uint32(unsafe.Sizeof(bmi))
-	bmi.BiWidth = int32(width)
-	bmi.BiHeight = -int32(height) // top-down
-	bmi.BiPlanes = 1
-	bmi.BiBitCount = 32
-	bmi.BiCompression = 0 // BI_RGB
+	// Win32 GetDIBits expects BITMAPINFO (BITMAPINFOHEADER + 3 DWORD bmiColors for BI_BITFIELDS).
+	type bitmapInfo struct {
+		BmiHeader BITMAPINFOHEADER
+		BmiColors [3]uint32
+	}
+	var bmi bitmapInfo
+	bmi.BmiHeader.BiSize = uint32(unsafe.Sizeof(bmi.BmiHeader))
+	bmi.BmiHeader.BiWidth = int32(width)
+	bmi.BmiHeader.BiHeight = -int32(height) // top-down
+	bmi.BmiHeader.BiPlanes = 1
+	bmi.BmiHeader.BiBitCount = 32
+	bmi.BmiHeader.BiCompression = 0 // BI_RGB
 
 	bufSize := width * height * 4
 	rawPixels := make([]byte, bufSize)
@@ -214,6 +221,8 @@ func extractIcon(exePath string) string {
 		uintptr(unsafe.Pointer(&bmi)),
 		0, // DIB_RGB_COLORS
 	)
+	runtime.KeepAlive(rawPixels)
+	runtime.KeepAlive(&bmi)
 	if r == 0 {
 		return ""
 	}

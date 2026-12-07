@@ -73,9 +73,11 @@ func ParseWireguardConf(content string, fileName string) (*models.Node, error) {
 		key := strings.ToLower(strings.TrimSpace(parts[0]))
 		val := strings.TrimSpace(parts[1])
 
-		// Strip trailing inline comments if present
-		if commentIdx := strings.Index(val, " #"); commentIdx != -1 {
-			val = strings.TrimSpace(val[:commentIdx])
+		// Strip trailing inline comments (# or ;) if present
+		for _, sep := range []string{" #", "\t#", " ;", "\t;"} {
+			if commentIdx := strings.Index(val, sep); commentIdx != -1 {
+				val = strings.TrimSpace(val[:commentIdx])
+			}
 		}
 
 		switch section {
@@ -86,9 +88,19 @@ func ParseWireguardConf(content string, fileName string) (*models.Node, error) {
 			case "address":
 				for _, addr := range strings.Split(val, ",") {
 					addr = strings.TrimSpace(addr)
-					if addr != "" {
-						addresses = append(addresses, addr)
+					if addr == "" {
+						continue
 					}
+					if !strings.Contains(addr, "/") {
+						if ip := net.ParseIP(addr); ip != nil {
+							if ip.To4() != nil {
+								addr = ip.To4().String() + "/32"
+							} else {
+								addr = ip.String() + "/128"
+							}
+						}
+					}
+					addresses = append(addresses, addr)
 				}
 			case "dns":
 				for _, d := range strings.Split(val, ",") {
@@ -352,9 +364,16 @@ func parseReservedField(val string) []int {
 		}
 	}
 
-	// Try base64 decoding
-	if dec, err := base64.StdEncoding.DecodeString(val); err == nil && len(dec) >= 3 {
-		return []int{int(dec[0]), int(dec[1]), int(dec[2])}
+	// Try base64 decoding (standard, raw, or URL-safe)
+	for _, enc := range []*base64.Encoding{
+		base64.StdEncoding,
+		base64.RawStdEncoding,
+		base64.URLEncoding,
+		base64.RawURLEncoding,
+	} {
+		if dec, err := enc.DecodeString(val); err == nil && len(dec) >= 3 {
+			return []int{int(dec[0]), int(dec[1]), int(dec[2])}
+		}
 	}
 
 	// Try 3 space-separated numbers

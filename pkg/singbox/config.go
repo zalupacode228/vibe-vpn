@@ -1,9 +1,11 @@
 package singbox
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"vibe-go/pkg/models"
 )
@@ -27,7 +29,7 @@ var bypassRUDomains = []string{
 var adblockDomains = []string{
 	"doubleclick.net", "adservice.google.com", "googleads.g.doubleclick.net",
 	"pagead2.googlesyndication.com", "an.yandex.ru", "mc.yandex.ru", "ads.vk.com",
-	"top-fwz1.mail.ru", "adguard.com", "telemetry.microsoft.com",
+	"top-fwz1.mail.ru", "telemetry.microsoft.com",
 	"vortex.data.microsoft.com", "app-measurement.com", "analytics.google.com",
 }
 
@@ -83,20 +85,38 @@ func (b *ConfigBuilder) GenerateConfig(
 	var proxyOut map[string]interface{}
 
 	targetOutbound := "proxy-out"
-	warpDetourActive := settings.WarpDetour && node != nil && !isWireguard && !isMasque
+	isValidWGKey := func(k string) bool {
+		if k == "" {
+			return false
+		}
+		b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(k))
+		return err == nil && len(b) == 32
+	}
+	warpDetourActive := settings.WarpDetour && node != nil && !isWireguard && !isMasque &&
+		b.warpNode != nil && strings.ToLower(strings.TrimSpace(b.warpNode.Protocol)) != "masque" &&
+		isValidWGKey(b.warpNode.PrivateKey)
 	if warpDetourActive {
 		targetOutbound = "warp-detour"
-		warpPrivKey := "aGVsbG93b3JsZGhlbGxvd29ybGRoZWxsb3dvcmxkMQ=="
-		var warpReserved []int
-		if b.warpNode != nil && b.warpNode.PrivateKey != "" {
-			warpPrivKey = b.warpNode.PrivateKey
-			warpReserved = b.warpNode.Reserved
+		warpPrivKey := strings.TrimSpace(b.warpNode.PrivateKey)
+		warpReserved := b.warpNode.Reserved
+
+		warpServer := strings.TrimSpace(b.warpNode.Server)
+		if warpServer == "" {
+			warpServer = "162.159.192.1"
+		}
+		warpPort := b.warpNode.Port
+		if warpPort <= 0 {
+			warpPort = 500
+		}
+		warpPub := strings.TrimSpace(b.warpNode.PeerPublicKey)
+		if warpPub == "" {
+			warpPub = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="
 		}
 
 		peerObj := map[string]interface{}{
-			"address":     "162.159.192.1",
-			"port":        500,
-			"public_key":  "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=",
+			"address":     warpServer,
+			"port":        warpPort,
+			"public_key":  warpPub,
 			"allowed_ips": []string{"0.0.0.0/0", "::/0"},
 		}
 		if len(warpReserved) >= 3 {
@@ -309,10 +329,11 @@ func (b *ConfigBuilder) GenerateConfig(
 			if node.Flow != "" {
 				proxyOut["flow"] = node.Flow
 			}
-			if node.Encryption != "" {
-				proxyOut["encryption"] = node.Encryption
+			sec := strings.ToLower(strings.TrimSpace(node.Security))
+			useTLS := sec == "tls" || sec == "reality" || (sec == "" && (node.Port == 443 || serverSNI != "" || node.PublicKey != ""))
+			if useTLS {
+				proxyOut["tls"] = buildTLSMap(node, serverSNI, true)
 			}
-			proxyOut["tls"] = buildTLSMap(node, serverSNI, true)
 			if trans := buildTransportMap(node); trans != nil {
 				proxyOut["transport"] = trans
 			}
@@ -320,7 +341,10 @@ func (b *ConfigBuilder) GenerateConfig(
 			if node.Password != "" {
 				proxyOut["password"] = node.Password
 			}
-			proxyOut["tls"] = buildTLSMap(node, serverSNI, true)
+			sec := strings.ToLower(strings.TrimSpace(node.Security))
+			if sec != "none" {
+				proxyOut["tls"] = buildTLSMap(node, serverSNI, true)
+			}
 			if trans := buildTransportMap(node); trans != nil {
 				proxyOut["transport"] = trans
 			}
@@ -386,11 +410,15 @@ func (b *ConfigBuilder) GenerateConfig(
 			// Attempt to resolve IP to exclude from tunnel
 			if ips, err := net.LookupIP(cand); err == nil {
 				for _, ip := range ips {
+					if settings.BlockIPv6 && ip.To4() == nil {
+						continue
+					}
+					ipStr := ip.String()
 					if ip4 := ip.To4(); ip4 != nil {
-						ipStr := ip4.String()
-						if !contains(bypassIPs, ipStr) {
-							bypassIPs = append(bypassIPs, ipStr)
-						}
+						ipStr = ip4.String()
+					}
+					if !contains(bypassIPs, ipStr) {
+						bypassIPs = append(bypassIPs, ipStr)
 					}
 				}
 			}
@@ -429,14 +457,22 @@ func (b *ConfigBuilder) GenerateConfig(
 	}
 	if len(bypassIPs) > 0 {
 		var cidrs []string
-		for _, ip := range bypassIPs {
-			cidrs = append(cidrs, ip+"/32")
+		for _, rawIP := range bypassIPs {
+			if parsed := net.ParseIP(rawIP); parsed != nil {
+				if parsed.To4() != nil {
+					cidrs = append(cidrs, parsed.To4().String()+"/32")
+				} else {
+					cidrs = append(cidrs, parsed.String()+"/128")
+				}
+			}
 		}
-		routeRules = append(routeRules, map[string]interface{}{
-			"action":   "route",
-			"ip_cidr":  cidrs,
-			"outbound": "direct",
-		})
+		if len(cidrs) > 0 {
+			routeRules = append(routeRules, map[string]interface{}{
+				"action":   "route",
+				"ip_cidr":  cidrs,
+				"outbound": "direct",
+			})
+		}
 	}
 
 	// 3. Bypass LAN
@@ -456,35 +492,51 @@ func (b *ConfigBuilder) GenerateConfig(
 		})
 	}
 
-	// 5. Smart Routing: Bypass RU
+	// 5. Custom Lists (evaluated before BypassRU so explicit user proxy/block rules win)
+	for _, cl := range settings.CustomLists {
+		if !cl.Enabled {
+			continue
+		}
+		act := strings.ToLower(strings.TrimSpace(cl.Action))
+		isReject := act == "block" || act == "reject"
+		targetOut := targetOutbound
+		if act == "direct" {
+			targetOut = "direct"
+		}
+		if domains := cl.AllDomains(); len(domains) > 0 {
+			if isReject {
+				if rule := buildDomainRouteRule(domains, ""); rule != nil {
+					delete(rule, "outbound")
+					rule["action"] = "reject"
+					routeRules = append(routeRules, rule)
+				}
+			} else if rule := buildDomainRouteRule(domains, targetOut); rule != nil {
+				routeRules = append(routeRules, rule)
+			}
+		}
+		if validCIDRs := sanitizeCIDRs(cl.AllIPs()); len(validCIDRs) > 0 {
+			if isReject {
+				routeRules = append(routeRules, map[string]interface{}{
+					"action":  "reject",
+					"ip_cidr": validCIDRs,
+				})
+			} else {
+				routeRules = append(routeRules, map[string]interface{}{
+					"action":   "route",
+					"ip_cidr":  validCIDRs,
+					"outbound": targetOut,
+				})
+			}
+		}
+	}
+
+	// 6. Smart Routing: Bypass RU
 	if settings.BypassRU {
 		routeRules = append(routeRules, map[string]interface{}{
 			"action":        "route",
 			"domain_suffix": bypassRUDomains,
 			"outbound":      "direct",
 		})
-	}
-
-	// 6. Custom Lists
-	for _, cl := range settings.CustomLists {
-		if cl.Enabled {
-			targetOut := targetOutbound
-			if cl.Action == "direct" {
-				targetOut = "direct"
-			}
-			if domains := cl.AllDomains(); len(domains) > 0 {
-				if rule := buildDomainRouteRule(domains, targetOut); rule != nil {
-					routeRules = append(routeRules, rule)
-				}
-			}
-			if ips := cl.AllIPs(); len(ips) > 0 {
-				routeRules = append(routeRules, map[string]interface{}{
-					"action":   "route",
-					"ip_cidr":  ips,
-					"outbound": targetOut,
-				})
-			}
-		}
 	}
 
 	// 7. Process-based split routing
@@ -516,20 +568,26 @@ func (b *ConfigBuilder) GenerateConfig(
 		processNames = append(processNames, name)
 	}
 
+	if proxyOut == nil && len(wgEndpoints) == 0 && mode != "direct" {
+		mode = "direct"
+	}
+
 	switch mode {
 	case "whitelist":
-		if len(processNames) > 0 || len(processPaths) > 0 {
-			entry := map[string]interface{}{
-				"action":   "route",
-				"outbound": targetOutbound,
-			}
-			if len(processNames) > 0 {
-				entry["process_name"] = processNames
-			}
-			if len(processPaths) > 0 {
-				entry["process_path"] = processPaths
-			}
-			routeRules = append(routeRules, entry)
+		// Emit process_name and process_path as separate rules (fields inside one sing-box rule are ANDed)
+		if len(processNames) > 0 {
+			routeRules = append(routeRules, map[string]interface{}{
+				"action":       "route",
+				"process_name": processNames,
+				"outbound":     targetOutbound,
+			})
+		}
+		if len(processPaths) > 0 {
+			routeRules = append(routeRules, map[string]interface{}{
+				"action":       "route",
+				"process_path": processPaths,
+				"outbound":     targetOutbound,
+			})
 		}
 		var domains []string
 		for _, pn := range rawNames {
@@ -548,18 +606,19 @@ func (b *ConfigBuilder) GenerateConfig(
 		})
 
 	case "blacklist":
-		if len(processNames) > 0 || len(processPaths) > 0 {
-			entry := map[string]interface{}{
-				"action":   "route",
-				"outbound": "direct",
-			}
-			if len(processNames) > 0 {
-				entry["process_name"] = processNames
-			}
-			if len(processPaths) > 0 {
-				entry["process_path"] = processPaths
-			}
-			routeRules = append(routeRules, entry)
+		if len(processNames) > 0 {
+			routeRules = append(routeRules, map[string]interface{}{
+				"action":       "route",
+				"process_name": processNames,
+				"outbound":     "direct",
+			})
+		}
+		if len(processPaths) > 0 {
+			routeRules = append(routeRules, map[string]interface{}{
+				"action":       "route",
+				"process_path": processPaths,
+				"outbound":     "direct",
+			})
 		}
 		routeRules = append(routeRules, map[string]interface{}{
 			"action":   "route",
@@ -606,18 +665,26 @@ func (b *ConfigBuilder) GenerateConfig(
 			"server": "direct-dns",
 		})
 	}
+	for _, cl := range settings.CustomLists {
+		if !cl.Enabled {
+			continue
+		}
+		if domains := cl.AllDomains(); len(domains) > 0 {
+			act := strings.ToLower(strings.TrimSpace(cl.Action))
+			srv := "remote-dns"
+			if act == "direct" {
+				srv = "direct-dns"
+			}
+			if rule := buildDomainDNSRule(domains, srv); rule != nil {
+				dnsRules = append(dnsRules, rule)
+			}
+		}
+	}
 	if settings.BypassRU {
 		dnsRules = append(dnsRules, map[string]interface{}{
 			"domain_suffix": bypassRUDomains,
 			"server":        "direct-dns",
 		})
-	}
-	for _, cl := range settings.CustomLists {
-		if domains := cl.AllDomains(); cl.Enabled && cl.Action == "direct" && len(domains) > 0 {
-			if rule := buildDomainDNSRule(domains, "direct-dns"); rule != nil {
-				dnsRules = append(dnsRules, rule)
-			}
-		}
 	}
 	dnsRules = append(dnsRules, map[string]interface{}{
 		"domain_suffix": []string{".local", ".lan", ".home", ".internal", ".arpa"},
@@ -636,36 +703,55 @@ func (b *ConfigBuilder) GenerateConfig(
 		"path":   "/dns-query",
 	}
 	if settings.RemoteDNS != "" {
-		if strings.HasPrefix(settings.RemoteDNS, "https://") {
-			if u, err := url.Parse(settings.RemoteDNS); err == nil {
+		rDNS := strings.TrimSpace(settings.RemoteDNS)
+		if strings.HasPrefix(rDNS, "https://") {
+			if u, err := url.Parse(rDNS); err == nil && u.Hostname() != "" {
 				path := u.Path
 				if path == "" {
 					path = "/dns-query"
 				}
-				remoteDNSServer["server"] = u.Host
+				remoteDNSServer["server"] = u.Hostname()
+				if p, err := strconv.Atoi(u.Port()); err == nil && p > 0 {
+					remoteDNSServer["server_port"] = p
+				}
 				remoteDNSServer["path"] = path
 				remoteDNSServer["type"] = "https"
+				if net.ParseIP(u.Hostname()) == nil {
+					remoteDNSServer["domain_resolver"] = "direct-dns"
+				}
 			}
-		} else if strings.HasPrefix(settings.RemoteDNS, "udp://") {
-			remoteDNSServer["server"] = strings.TrimPrefix(settings.RemoteDNS, "udp://")
-			remoteDNSServer["type"] = "udp"
+		} else if strings.HasPrefix(rDNS, "tls://") {
+			rawHost := strings.TrimPrefix(rDNS, "tls://")
+			host, port := splitDNSHostPort(rawHost)
+			remoteDNSServer["type"] = "tls"
+			remoteDNSServer["server"] = host
+			if port > 0 {
+				remoteDNSServer["server_port"] = port
+			}
 			delete(remoteDNSServer, "path")
+			if net.ParseIP(host) == nil {
+				remoteDNSServer["domain_resolver"] = "direct-dns"
+			}
 		} else {
-			remoteDNSServer["server"] = settings.RemoteDNS
+			rawHost := strings.TrimPrefix(rDNS, "udp://")
+			host, port := splitDNSHostPort(rawHost)
+			remoteDNSServer["server"] = host
+			if port > 0 {
+				remoteDNSServer["server_port"] = port
+			}
 			remoteDNSServer["type"] = "udp"
 			delete(remoteDNSServer, "path")
 		}
 	}
 	if isWireguard || isMasque {
-		remoteDNSServer = map[string]interface{}{
-			"tag":    "remote-dns",
-			"type":   "udp",
-			"server": "1.1.1.1",
-			"detour": "proxy-out",
+		if settings.RemoteDNS == "" {
+			remoteDNSServer = map[string]interface{}{
+				"tag":    "remote-dns",
+				"type":   "udp",
+				"server": "1.1.1.1",
+			}
 		}
-		if settings.RemoteDNS != "" && !strings.HasPrefix(settings.RemoteDNS, "https://") {
-			remoteDNSServer["server"] = strings.TrimPrefix(settings.RemoteDNS, "udp://")
-		}
+		remoteDNSServer["detour"] = "proxy-out"
 	} else if proxyOut != nil {
 		remoteDNSServer["detour"] = targetOutbound
 	}
@@ -686,11 +772,14 @@ func (b *ConfigBuilder) GenerateConfig(
 			}
 		}
 	} else {
-		dDNS = strings.TrimPrefix(dDNS, "udp://")
+		host, port := splitDNSHostPort(strings.TrimPrefix(dDNS, "udp://"))
 		directDNSServer = map[string]interface{}{
 			"tag":    "direct-dns",
 			"type":   "udp",
-			"server": dDNS,
+			"server": host,
+		}
+		if port > 0 {
+			directDNSServer["server_port"] = port
 		}
 	}
 
@@ -713,20 +802,21 @@ func (b *ConfigBuilder) GenerateConfig(
 
 	outbounds := []map[string]interface{}{
 		{"tag": "direct", "type": "direct"},
-		{"tag": "block", "type": "block"},
 	}
 	if proxyOut != nil {
 		outbounds = append([]map[string]interface{}{proxyOut}, outbounds...)
 	}
 
 	finalRoute := "direct"
-	if settings.KillSwitch && mode == "global" {
-		finalRoute = "block"
-	}
 
 	dnsStrategy := "prefer_ipv4"
 	if settings.BlockIPv6 {
 		dnsStrategy = "ipv4_only"
+	}
+
+	tunAddresses := []string{"172.19.0.1/30", "fdfe:dcba:9876::1/126"}
+	if settings.BlockIPv6 {
+		tunAddresses = []string{"172.19.0.1/30"}
 	}
 
 	config := map[string]interface{}{
@@ -745,7 +835,7 @@ func (b *ConfigBuilder) GenerateConfig(
 				"type":                     "tun",
 				"tag":                      "tun-in",
 				"interface_name":           "vpn-tun",
-				"address":                  []string{"172.19.0.1/30", "fdfe:dcba:9876::1/126"},
+				"address":                  tunAddresses,
 				"mtu":                      tunMTU,
 				"auto_route":               true,
 				"strict_route":             settings.StrictRoute || settings.KillSwitch,
@@ -824,7 +914,24 @@ func buildTransportMap(node *models.Node) map[string]interface{} {
 	switch netType {
 	case "ws":
 		if node.Path != "" {
-			transMap["path"] = node.Path
+			cleanPath := node.Path
+			if qIdx := strings.Index(cleanPath, "?"); qIdx != -1 {
+				if vals, err := url.ParseQuery(cleanPath[qIdx+1:]); err == nil {
+					if edStr := vals.Get("ed"); edStr != "" {
+						if ed, err := strconv.Atoi(edStr); err == nil && ed > 0 {
+							transMap["max_early_data"] = ed
+							transMap["early_data_header_name"] = "Sec-WebSocket-Protocol"
+						}
+						vals.Del("ed")
+					}
+					if rem := vals.Encode(); rem != "" {
+						cleanPath = cleanPath[:qIdx+1] + rem
+					} else {
+						cleanPath = cleanPath[:qIdx]
+					}
+				}
+			}
+			transMap["path"] = cleanPath
 		}
 		if node.Host != "" {
 			transMap["headers"] = map[string]string{
@@ -946,4 +1053,37 @@ func contains(arr []string, val string) bool {
 		}
 	}
 	return false
+}
+
+func splitDNSHostPort(raw string) (string, int) {
+	raw = strings.TrimSpace(raw)
+	if host, portStr, err := net.SplitHostPort(raw); err == nil {
+		if p, err := strconv.Atoi(portStr); err == nil && p > 0 {
+			return host, p
+		}
+		return host, 0
+	}
+	return strings.Trim(raw, "[]"), 0
+}
+
+func sanitizeCIDRs(entries []string) []string {
+	var out []string
+	for _, raw := range entries {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if _, ipNet, err := net.ParseCIDR(s); err == nil {
+			out = append(out, ipNet.String())
+			continue
+		}
+		if ip := net.ParseIP(s); ip != nil {
+			if ip.To4() != nil {
+				out = append(out, ip.To4().String()+"/32")
+			} else {
+				out = append(out, ip.String()+"/128")
+			}
+		}
+	}
+	return out
 }

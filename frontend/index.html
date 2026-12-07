@@ -271,6 +271,21 @@
                   <svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>
                 </div>
               </div>
+
+              <div class="mode-dropdown-item" data-mode="direct">
+                <div class="mode-item-icon-box green">
+                  <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2L4.5 20.29l.71.71L12 18l6.79 3 .71-.71z"/></svg>
+                </div>
+                <div class="mode-item-info">
+                  <div class="mode-item-title-row">
+                    <span class="mode-item-title" data-i18n="mode_direct_short">Прямой (Bypass)</span>
+                  </div>
+                  <div class="mode-item-desc" data-i18n="mode_direct_desc">Весь трафик напрямую мимо VPN (только правила)</div>
+                </div>
+                <div class="mode-item-check">
+                  <svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -279,8 +294,8 @@
         <div class="chart-card">
           <div class="chart-header">
             <div class="chart-legend">
-              <div class="legend-item green"><span class="legend-dot green"></span>■ <span data-i18n="downloaded">Входящий (Down)</span></div>
-              <div class="legend-item purple"><span class="legend-dot purple"></span>■ <span data-i18n="uploaded">Исходящий (Up)</span></div>
+              <div class="legend-item green"><span class="legend-dot green"></span><span data-i18n="downloaded">Входящий (Down)</span></div>
+              <div class="legend-item purple"><span class="legend-dot purple"></span><span data-i18n="uploaded">Исходящий (Up)</span></div>
             </div>
           </div>
           <div class="chart-canvas-wrap">
@@ -870,8 +885,8 @@
 
       <!-- Segmented Subtabs: Generator vs File/Text Import -->
       <div class="subtabs-bar" style="margin-bottom: 14px;">
-        <button id="tab-warp-gen" class="subtab-btn active" type="button" data-i18n="tab_warp_generate">⚡ Генератор Cloudflare</button>
-        <button id="tab-warp-import" class="subtab-btn" type="button" data-i18n="tab_warp_import">📄 Импорт файла / текста (.conf)</button>
+        <button id="tab-warp-gen" class="subtab-btn active" type="button" data-i18n="tab_warp_generate">Генератор Cloudflare</button>
+        <button id="tab-warp-import" class="subtab-btn" type="button" data-i18n="tab_warp_import">Импорт файла / текста (.conf)</button>
       </div>
 
       <!-- Pane 1: Generator -->

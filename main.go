@@ -61,8 +61,11 @@ func releaseSingleInstanceMutex() {
 func checkSingleInstanceMutex() bool {
 	name, _ := syscall.UTF16PtrFromString("Local\\VPN_App_Single_Instance_Mutex_9a8b")
 	handle, _, err := procCreateMutexW.Call(0, 1, uintptr(unsafe.Pointer(name)))
-	const ERROR_ALREADY_EXISTS = 183
-	if err == syscall.Errno(ERROR_ALREADY_EXISTS) {
+	const (
+		ERROR_ACCESS_DENIED  = 5
+		ERROR_ALREADY_EXISTS = 183
+	)
+	if err == syscall.Errno(ERROR_ALREADY_EXISTS) || (handle == 0 && err == syscall.Errno(ERROR_ACCESS_DENIED)) {
 		activateExistingWindow()
 		return false
 	}

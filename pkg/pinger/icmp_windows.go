@@ -4,8 +4,10 @@
 package pinger
 
 import (
+	"context"
 	"encoding/binary"
 	"net"
+	"runtime"
 	"time"
 	"unsafe"
 
@@ -41,7 +43,13 @@ func PingICMP(host string, timeout time.Duration) int {
 		return 0
 	}
 
-	ips, err := net.LookupIP(host)
+	dnsTimeout := timeout
+	if dnsTimeout <= 0 || dnsTimeout > 2*time.Second {
+		dnsTimeout = 2 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), dnsTimeout)
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
+	cancel()
 	if err != nil || len(ips) == 0 {
 		return 0
 	}
@@ -64,7 +72,8 @@ func PingICMP(host string, timeout time.Duration) int {
 
 	destIP := binary.LittleEndian.Uint32(ipv4)
 	sendData := []byte("vibeping")
-	replySize := unsafe.Sizeof(icmpEchoReply{}) + uintptr(len(sendData)) + 8
+	// Add 64 bytes headroom for IO_STATUS_BLOCK + ICMP error payload per Win32 IcmpSendEcho spec.
+	replySize := unsafe.Sizeof(icmpEchoReply{}) + uintptr(len(sendData)) + 64
 	replyBuffer := make([]byte, replySize)
 
 	timeoutMs := uint32(timeout.Milliseconds())
@@ -82,6 +91,8 @@ func PingICMP(host string, timeout time.Duration) int {
 		uintptr(replySize),
 		uintptr(timeoutMs),
 	)
+	runtime.KeepAlive(sendData)
+	runtime.KeepAlive(replyBuffer)
 
 	if ret == 0 {
 		return 0
