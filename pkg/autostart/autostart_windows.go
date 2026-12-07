@@ -27,19 +27,25 @@ func Enable() error {
 	}
 	exePath := filepath.Clean(exe)
 
-	// 1. Task Scheduler: runs elevated (/RL HIGHEST) at user logon
+	// 1. Prefer Task Scheduler (runs elevated /RL HIGHEST without UAC prompt at logon).
+	// Do NOT register HKCU\Run at the same time, otherwise Windows launches two instances at logon.
 	taskCmd := exec.Command("schtasks", "/Create", "/TN", TaskName, "/TR", fmt.Sprintf("\"%s\" --autostart", exePath), "/SC", "ONLOGON", "/RL", "HIGHEST", "/F")
 	taskCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	_ = taskCmd.Run()
-
-	// 2. Registry HKCU Run key (visible in Windows Settings & Task Manager)
-	k, err := registry.OpenKey(registry.CURRENT_USER, RegKey, registry.SET_VALUE)
-	if err == nil {
-		defer k.Close()
-		_ = k.SetStringValue(AppName, fmt.Sprintf("\"%s\" --autostart", exePath))
+	if err := taskCmd.Run(); err == nil {
+		if k, rErr := registry.OpenKey(registry.CURRENT_USER, RegKey, registry.SET_VALUE); rErr == nil {
+			_ = k.DeleteValue(AppName)
+			k.Close()
+		}
+		return nil
 	}
 
-	return nil
+	// 2. Fallback to HKCU Run key if Task Scheduler creation failed (e.g. non-admin)
+	k, err := registry.OpenKey(registry.CURRENT_USER, RegKey, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	return k.SetStringValue(AppName, fmt.Sprintf("\"%s\" --autostart", exePath))
 }
 
 // Disable unregisters the application from Task Scheduler and the registry.

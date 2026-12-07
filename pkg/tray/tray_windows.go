@@ -30,7 +30,9 @@ var (
 	procTrackPopupMenu     = moduser32.NewProc("TrackPopupMenu")
 	procDestroyMenu        = moduser32.NewProc("DestroyMenu")
 	procLoadIconW          = moduser32.NewProc("LoadIconW")
-	procPostMessageW       = moduser32.NewProc("PostMessageW")
+	procPostMessageW             = moduser32.NewProc("PostMessageW")
+	procGetWindowThreadProcessId = moduser32.NewProc("GetWindowThreadProcessId")
+	procGetCurrentProcessId      = modkernel32.NewProc("GetCurrentProcessId")
 	procDestroyIcon        = moduser32.NewProc("DestroyIcon")
 	procDrawIconEx         = moduser32.NewProc("DrawIconEx")
 	procCreateIconIndirect = moduser32.NewProc("CreateIconIndirect")
@@ -611,19 +613,17 @@ func (t *Tray) SetTheme(theme string) {
 		return
 	}
 
-	if t.ownsTheme {
-		if t.hIconOff != 0 && t.hIconOff != t.hIconBase {
-			procDestroyIcon.Call(t.hIconOff)
-		}
-		if t.hIconOn != 0 && t.hIconOn != t.hIconOrigOn {
-			procDestroyIcon.Call(t.hIconOn)
-		}
-		t.ownsTheme = false
+	var oldOff, oldOn uintptr
+	oldOwns := t.ownsTheme
+	if oldOwns {
+		oldOff = t.hIconOff
+		oldOn = t.hIconOn
 	}
 
 	if tint == nil {
 		t.hIconOff = t.hIconBase
 		t.hIconOn = t.hIconOrigOn
+		t.ownsTheme = false
 	} else {
 		newOff := createStyledIcon(t.hIconBase, tint, false)
 		newOn := createStyledIcon(t.hIconBase, tint, true)
@@ -654,8 +654,22 @@ func (t *Tray) SetTheme(theme string) {
 		wTitle, _ := syscall.UTF16PtrFromString("VPN")
 		hwnd, _, _ := procFindWindowW.Call(0, uintptr(unsafe.Pointer(wTitle)))
 		if hwnd != 0 {
-			procSendMessageW.Call(hwnd, WM_SETICON, ICON_SMALL, taskbarIcon)
-			procSendMessageW.Call(hwnd, WM_SETICON, ICON_BIG, taskbarIcon)
+			var pid uint32
+			procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+			curPID, _, _ := procGetCurrentProcessId.Call()
+			if pid == uint32(curPID) {
+				procSendMessageW.Call(hwnd, WM_SETICON, ICON_SMALL, taskbarIcon)
+				procSendMessageW.Call(hwnd, WM_SETICON, ICON_BIG, taskbarIcon)
+			}
+		}
+	}
+
+	if oldOwns {
+		if oldOff != 0 && oldOff != t.hIconBase {
+			procDestroyIcon.Call(oldOff)
+		}
+		if oldOn != 0 && oldOn != t.hIconOrigOn {
+			procDestroyIcon.Call(oldOn)
 		}
 	}
 }

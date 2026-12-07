@@ -47,7 +47,8 @@ func GetRunningApps(activeRules []models.AppRule) []models.ProcessInfo {
 	for _, r := range activeRules {
 		rName := r.Name
 		if rName == "" && r.Path != "" {
-			parts := strings.Split(r.Path, `\`)
+			normalized := strings.ReplaceAll(r.Path, `/`, `\`)
+			parts := strings.Split(normalized, `\`)
 			rName = parts[len(parts)-1]
 		}
 		if rName == "" {

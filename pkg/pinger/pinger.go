@@ -1,6 +1,7 @@
 package pinger
 
 import (
+	"context"
 	"crypto/tls"
 	"net"
 	"net/http"
@@ -26,7 +27,9 @@ func resolveIPv4OrHost(host string) string {
 	if net.ParseIP(host) != nil {
 		return host
 	}
-	ips, err := net.LookupIP(host)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
+	cancel()
 	if err != nil || len(ips) == 0 {
 		return host
 	}
@@ -100,6 +103,10 @@ func PingNodeWithMode(node models.Node, timeout time.Duration, tunActive bool) i
 		return icmpPing
 	}
 
+	return pingNodeFallback(node, timeout, tunActive)
+}
+
+func pingNodeFallback(node models.Node, timeout time.Duration, tunActive bool) int {
 	proto := strings.ToLower(node.Protocol)
 	isUDP := proto == "hysteria2" || proto == "hy2" || proto == "hysteria" || proto == "wireguard" || proto == "warp" || proto == "masque" || proto == "tuic"
 
@@ -181,7 +188,7 @@ func PingAllWithMode(nodes []models.Node, tunActive bool) map[string]int {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			p := PingNodeWithMode(node, 2000*time.Millisecond, tunActive)
+			p := pingNodeFallback(node, 2000*time.Millisecond, tunActive)
 			mu.Lock()
 			results[node.ID] = p
 			mu.Unlock()

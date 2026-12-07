@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -32,7 +33,7 @@ import (
 	"vibe-go/pkg/warp"
 )
 
-const AppVersion = "v1.2.1"
+const AppVersion = "v1.2.2"
 
 //go:embed assets/core/sing-box.exe assets/core/wintun.dll
 var embeddedCore embed.FS
@@ -224,6 +225,9 @@ func (a *App) shutdown(ctx context.Context) {
 	}
 	a.reloadMu.Unlock()
 
+	a.vpnMu.Lock()
+	defer a.vpnMu.Unlock()
+
 	if a.tray != nil {
 		a.tray.Close()
 	}
@@ -315,7 +319,10 @@ func (a *App) SaveSettings(settings models.Settings) error {
 		if oldSettings.RemoteDNS != settings.RemoteDNS ||
 			oldSettings.DirectDNS != settings.DirectDNS ||
 			oldSettings.MTU != settings.MTU ||
+			oldSettings.SplitMode != settings.SplitMode ||
 			oldSettings.BypassLAN != settings.BypassLAN ||
+			oldSettings.BypassRU != settings.BypassRU ||
+			oldSettings.AdBlock != settings.AdBlock ||
 			oldSettings.StrictRoute != settings.StrictRoute ||
 			oldSettings.KillSwitch != settings.KillSwitch ||
 			oldSettings.BlockIPv6 != settings.BlockIPv6 ||
@@ -501,7 +508,8 @@ func (a *App) DeleteNode(id string) error {
 	}
 
 	a.mu.Lock()
-	if a.activeNodeID == id {
+	wasActive := a.activeNodeID == id
+	if wasActive {
 		if len(updated) > 0 {
 			a.activeNodeID = updated[0].ID
 		} else {
@@ -513,39 +521,55 @@ func (a *App) DeleteNode(id string) error {
 	}
 	a.mu.Unlock()
 
+	err := a.storage.SaveNodes(updated)
 	if len(updated) == 0 && a.controller.IsRunning() {
 		_ = a.controller.Stop()
+		a.updateTrayStatus()
+	} else if wasActive && len(updated) > 0 && a.controller.IsRunning() {
+		a.scheduleConfigReload()
 	}
-
-	return a.storage.SaveNodes(updated)
+	return err
 }
 
 func (a *App) PingAllNodes() map[string]int {
 	nodes := a.storage.LoadNodes()
 	res := pinger.PingAllWithMode(nodes, a.controller.IsRunning())
 
-	// Update cached ping
-	for i := range nodes {
-		if p, ok := res[nodes[i].ID]; ok {
-			nodes[i].Ping = p
+	// Re-load fresh nodes after network I/O so concurrent adds/refreshes are preserved
+	fresh := a.storage.LoadNodes()
+	for i := range fresh {
+		if p, ok := res[fresh[i].ID]; ok {
+			fresh[i].Ping = p
 		}
 	}
-	_ = a.storage.SaveNodes(nodes)
+	_ = a.storage.SaveNodes(fresh)
 	return res
 }
 
 func (a *App) PingNode(id string) int {
 	nodes := a.storage.LoadNodes()
 	tunActive := a.controller.IsRunning()
-	for i, n := range nodes {
-		if n.ID == id {
-			p := pinger.PingNodeWithMode(n, 2500*time.Millisecond, tunActive)
-			nodes[i].Ping = p
-			_ = a.storage.SaveNodes(nodes)
-			return p
+	var target *models.Node
+	for i := range nodes {
+		if nodes[i].ID == id {
+			nCopy := nodes[i]
+			target = &nCopy
+			break
 		}
 	}
-	return 0
+	if target == nil {
+		return 0
+	}
+	p := pinger.PingNodeWithMode(*target, 2500*time.Millisecond, tunActive)
+	fresh := a.storage.LoadNodes()
+	for i := range fresh {
+		if fresh[i].ID == id {
+			fresh[i].Ping = p
+			_ = a.storage.SaveNodes(fresh)
+			break
+		}
+	}
+	return p
 }
 
 // Subscriptions
@@ -739,9 +763,14 @@ func (a *App) DeleteSubscription(id string) error {
 
 	if len(preserved) == 0 && a.controller.IsRunning() {
 		_ = a.controller.Stop()
+		a.updateTrayStatus()
 	}
 
-	return a.storage.SaveNodes(preserved)
+	err := a.storage.SaveNodes(preserved)
+	if !foundActive && len(preserved) > 0 && a.controller.IsRunning() {
+		a.scheduleConfigReload()
+	}
+	return err
 }
 
 func (a *App) GenerateRandomHWID() string {
@@ -758,7 +787,11 @@ func (a *App) GetAppRules() []models.AppRule {
 }
 
 func (a *App) SaveAppRules(rules []models.AppRule) error {
-	return a.storage.SaveRules(rules)
+	err := a.storage.SaveRules(rules)
+	if err == nil && a.controller != nil && a.controller.IsRunning() {
+		a.scheduleConfigReload()
+	}
+	return err
 }
 
 func (a *App) GetRunningApps() []models.ProcessInfo {
@@ -786,7 +819,11 @@ func (a *App) ToggleAppRule(path string, name string, enabled bool) error {
 			IsEnabled: enabled,
 		})
 	}
-	return a.storage.SaveRules(rules)
+	err := a.storage.SaveRules(rules)
+	if err == nil && a.controller != nil && a.controller.IsRunning() {
+		a.scheduleConfigReload()
+	}
+	return err
 }
 
 func (a *App) AddCustomApp(path string) (*models.AppRule, error) {
@@ -814,6 +851,9 @@ func (a *App) AddCustomApp(path string) (*models.AppRule, error) {
 	rules = append(rules, rule)
 	if err := a.storage.SaveRules(rules); err != nil {
 		return nil, err
+	}
+	if a.controller != nil && a.controller.IsRunning() {
+		a.scheduleConfigReload()
 	}
 	return &rule, nil
 }
@@ -1206,6 +1246,9 @@ func parseListLines(text string) (domains, ips []string) {
 			if expr == "" {
 				continue
 			}
+			if _, err := regexp.Compile(expr); err != nil {
+				continue
+			}
 			key := "regexp:" + expr
 			if !seen[key] {
 				seen[key] = true
@@ -1438,9 +1481,12 @@ func (a *App) ToggleVPN(enabled bool) (bool, string, error) {
 	if settings.WarpDetour {
 		var warpNode *models.Node
 		for _, n := range nodes {
-			proto := strings.ToLower(n.Protocol)
-			if (proto == "wireguard" || proto == "warp") && n.PrivateKey != "" {
-				warpNode = &n
+			proto := strings.ToLower(strings.TrimSpace(n.Protocol))
+			isCloudflareWG := proto == "warp" || (proto == "wireguard" && (strings.Contains(strings.ToLower(n.Name), "warp") ||
+				strings.HasPrefix(n.Server, "162.159.") || strings.HasPrefix(n.Server, "188.114.")))
+			if isCloudflareWG && n.PrivateKey != "" {
+				nCopy := n
+				warpNode = &nCopy
 				break
 			}
 		}
@@ -1448,6 +1494,8 @@ func (a *App) ToggleVPN(enabled bool) (bool, string, error) {
 			genNode, genErr := warp.GenerateWarp("AmneziaWG")
 			if genErr == nil && genNode != nil {
 				warpNode = genNode
+				nodes = append(nodes, *genNode)
+				_ = a.storage.SaveNodes(nodes)
 			}
 		}
 		a.builder.SetWarpNode(warpNode)
@@ -1763,10 +1811,16 @@ func (a *App) CheckUpdate() (*models.UpdateInfo, error) {
 	var downloadURL string
 	var assetSize int64
 	for _, asset := range rel.Assets {
-		if strings.HasSuffix(strings.ToLower(asset.Name), ".exe") {
+		lowerName := strings.ToLower(asset.Name)
+		if !strings.HasSuffix(lowerName, ".exe") {
+			continue
+		}
+		if downloadURL == "" || strings.Contains(lowerName, "vibevpn") || strings.Contains(lowerName, "vpn") {
 			downloadURL = asset.BrowserDownloadURL
 			assetSize = asset.Size
-			break
+			if strings.Contains(lowerName, "vibevpn") {
+				break
+			}
 		}
 	}
 
@@ -1786,14 +1840,24 @@ func (a *App) DownloadAndApplyUpdate(downloadURL string) error {
 		return fmt.Errorf("ссылка для скачивания пуста")
 	}
 
-	// Validate update source URL
+	// Validate update source URL (HTTPS + official GitHub release hosts/repo)
 	parsedURL, err := url.Parse(downloadURL)
 	if err != nil {
 		return fmt.Errorf("некорректная ссылка: %w", err)
 	}
+	if !strings.EqualFold(parsedURL.Scheme, "https") {
+		return fmt.Errorf("обновление разрешено только по HTTPS")
+	}
 	host := strings.ToLower(parsedURL.Hostname())
-	if host != "github.com" && !strings.HasSuffix(host, ".github.com") && !strings.HasSuffix(host, "githubusercontent.com") {
+	allowedHost := host == "github.com" ||
+		strings.HasSuffix(host, ".github.com") ||
+		host == "githubusercontent.com" ||
+		strings.HasSuffix(host, ".githubusercontent.com")
+	if !allowedHost {
 		return fmt.Errorf("неразрешенный источник обновления: %s", host)
+	}
+	if host == "github.com" && !strings.HasPrefix(strings.ToLower(parsedURL.Path), "/zalupacode228/vibe-vpn/") {
+		return fmt.Errorf("неразрешенный репозиторий обновления")
 	}
 
 	curExe, err := os.Executable()
@@ -1873,9 +1937,9 @@ func (a *App) DownloadAndApplyUpdate(downloadURL string) error {
 	}
 	out.Close()
 
-	if downloaded < 5*1024*1024 {
+	if (totalSize > 0 && downloaded != totalSize) || downloaded < 5*1024*1024 {
 		os.Remove(tempExe)
-		return fmt.Errorf("скачанный файл поврежден или слишком мал (%d байт)", downloaded)
+		return fmt.Errorf("скачанный файл поврежден или неполный (%d байт)", downloaded)
 	}
 
 	header := make([]byte, 2)
@@ -1899,9 +1963,21 @@ func (a *App) DownloadAndApplyUpdate(downloadURL string) error {
 		})
 	}
 
-	// Gracefully stop VPN if running
+	// Cancel pending reloads and cleanly close tray & sing-box before replacing binary
+	a.reloadMu.Lock()
+	if a.reloadTimer != nil {
+		a.reloadTimer.Stop()
+		a.reloadTimer = nil
+	}
+	a.reloadMu.Unlock()
+
+	a.vpnMu.Lock()
 	if a.controller != nil {
-		a.controller.Stop()
+		_ = a.controller.Stop()
+	}
+	a.vpnMu.Unlock()
+	if a.tray != nil {
+		a.tray.Close()
 	}
 
 	// PowerShell script to wait for this process to exit, move new exe over old exe, and start it
@@ -1961,9 +2037,8 @@ func (a *App) TestWebLatency() map[string]interface{} {
 			}
 		}
 		latency, err = a.controller.MeasureProxyDelay(outboundTag, 4000*time.Millisecond)
-		if err != nil {
-			// Fallback to direct HTTPS 204 check if Clash API delay endpoint failed
-			latency, code, err = pinger.PingWeb("https://cp.cloudflare.com/generate_204", 3500*time.Millisecond)
+		if err == nil {
+			code = 204
 		}
 	} else {
 		latency, code, err = pinger.PingWeb("https://cp.cloudflare.com/generate_204", 3500*time.Millisecond)
@@ -2021,16 +2096,19 @@ func (a *App) TestWebLatency() map[string]interface{} {
 
 // CheckPublicIP detects the current exit IP and country (routed through internal-probe SOCKS5 when VPN is active).
 func (a *App) CheckPublicIP() map[string]interface{} {
-	viaVPN := a.controller.IsRunning()
+	settings := a.storage.LoadSettings()
+	viaVPN := a.controller.IsRunning() && settings.SplitMode != "direct"
 	client := &http.Client{Timeout: 5 * time.Second}
-	if viaVPN {
+	if a.controller.IsRunning() {
 		proxyURL := &url.URL{
 			Scheme: "socks5",
 			Host:   fmt.Sprintf("127.0.0.1:%d", singbox.ProbePort),
 		}
-		client.Transport = &http.Transport{
+		tr := &http.Transport{
 			Proxy: http.ProxyURL(proxyURL),
 		}
+		defer tr.CloseIdleConnections()
+		client.Transport = tr
 	}
 
 	req, err := http.NewRequest("GET", "https://ipwho.is/", nil)

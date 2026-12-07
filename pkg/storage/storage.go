@@ -2,8 +2,10 @@ package storage
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"vibe-go/pkg/models"
 )
@@ -258,7 +260,11 @@ func (s *Storage) LoadCustomLists() []models.CustomList {
 	dataDir := filepath.Join(s.appDir, "custom_lists_data")
 	for i := range lists {
 		if len(lists[i].Domains) == 0 && len(lists[i].IPs) == 0 {
-			cacheFile := filepath.Join(dataDir, lists[i].ID+".json")
+			safeID := sanitizeListID(lists[i].ID)
+			if safeID == "" {
+				continue
+			}
+			cacheFile := filepath.Join(dataDir, safeID+".json")
 			if cBytes, err := os.ReadFile(cacheFile); err == nil {
 				var cached struct {
 					Domains []string `json:"domains"`
@@ -291,8 +297,13 @@ func (s *Storage) SaveCustomLists(lists []models.CustomList) error {
 
 	// Save downloaded/bulk domains & IPs into per-list cache files and keep custom_lists.json compact
 	for i, l := range lists {
-		activeIDs[l.ID] = true
-		cachePath := filepath.Join(dataDir, l.ID+".json")
+		safeID := sanitizeListID(l.ID)
+		if safeID == "" {
+			safeID = fmt.Sprintf("list_%d", i)
+			l.ID = safeID
+		}
+		activeIDs[safeID] = true
+		cachePath := filepath.Join(dataDir, safeID+".json")
 		if len(l.Domains) > 0 || len(l.IPs) > 0 {
 			cached := map[string]interface{}{
 				"domains": l.Domains,
@@ -357,4 +368,15 @@ func atomicWriteFile(filename string, data []byte, perm os.FileMode) error {
 	}
 
 	return os.Rename(tmpName, filename)
+}
+
+// sanitizeListID ensures a custom list ID is safe as a single filename stem (no path traversal).
+func sanitizeListID(id string) string {
+	var b strings.Builder
+	for _, r := range id {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }

@@ -214,6 +214,7 @@ function detectNodeCountry(node) {
   return 'VPN';
 }
 
+let flagClipCounter = 0;
 function renderFlagSVG(cc, width = 24, height = 16) {
   cc = (cc || '').toUpperCase();
   const r = 3;
@@ -347,18 +348,19 @@ function renderFlagSVG(cc, width = 24, height = 16) {
       break;
     default:
       inner = `
-        <rect width="24" height="16" fill="#2B2930"/>
-        <text x="12" y="11" font-size="8" font-weight="700" fill="#D0BCFF" text-anchor="middle" font-family="sans-serif">VPN</text>
+        <rect width="24" height="16" fill="var(--bg-surface-highest, #27272A)"/>
+        <text x="12" y="11" font-size="8" font-weight="700" fill="var(--primary, #A1A1AA)" text-anchor="middle" font-family="sans-serif">VPN</text>
       `;
       break;
   }
 
+  const clipId = `clip-${cc}-${width}-${++flagClipCounter}`;
   return `
     <svg width="${width}" height="${height}" viewBox="0 0 24 16" fill="none" xmlns="http://www.w3.org/2000/svg" style="border-radius: ${r}px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.3); vertical-align: middle; flex-shrink: 0;">
-      <clipPath id="clip-${cc}-${width}">
+      <clipPath id="${clipId}">
         <rect width="24" height="16" rx="${r}" fill="#000"/>
       </clipPath>
-      <g clip-path="url(#clip-${cc}-${width})">
+      <g clip-path="url(#${clipId})">
         ${inner}
       </g>
     </svg>
@@ -558,7 +560,9 @@ async function handlePublicIPCheck() {
     const res = await CheckPublicIP();
     if (res && res.ok && res.ip) {
       const ipDisplay = state.settings.privacy_blur
-        ? res.ip.replace(/^(\d+\.\d+\.)\d+\.\d+$/, '$1*.*')
+        ? (res.ip.includes(':')
+            ? res.ip.replace(/^([^:]+:[^:]+):.+$/, '$1:*:*')
+            : res.ip.replace(/^(\d+\.\d+\.)\d+\.\d+$/, '$1*.*'))
         : res.ip;
       const loc = [res.country_code, res.country].filter(Boolean).join(' · ');
       const via = res.via_vpn ? 'VPN' : 'Direct';
@@ -637,14 +641,21 @@ async function handleImportBackup() {
       state.settings = await GetSettings();
       state.nodes = (await GetNodes()) || [];
       state.subscriptions = (await GetSubscriptions()) || [];
+      state.customLists = (await GetCustomLists()) || [];
       try {
         state.activeNodeId = await GetActiveNodeID();
       } catch (_) {}
+      applyTheme(state.settings.theme || 'classic');
+      applyLanguage(state.settings.language || 'auto');
+      updatePrivacyBlurUI();
       updateStatusUI();
       updateHeroNodeDisplay();
       updateWarpHeroBadge();
+      updateQuickModeCardUI(state.settings.split_mode);
+      updateDashboardSubWidget();
       renderNodeCategoryTabs();
       renderNodesList();
+      renderCustomLists();
       loadSettingsPage();
     }
   } catch (err) {
@@ -733,9 +744,9 @@ function renderNodePickerDropdown() {
       const pingText = n.ping > 0 ? `• ${n.ping} ms` : '';
 
       html += `
-        <div class="node-picker-item ${isActive ? 'active' : ''}" data-id="${n.id}">
+        <div class="node-picker-item ${isActive ? 'active' : ''}" data-id="${escapeHtml(n.id)}">
           <div class="node-picker-item-left">
-            <span class="node-flag-badge" title="Страна: ${cc}">${flagSvg}</span>
+            <span class="node-flag-badge" title="Страна: ${escapeHtml(cc)}">${flagSvg}</span>
             <span class="node-picker-name">${escapeHtml(displayName)}</span>
             <span class="node-picker-proto">[${escapeHtml(protoLabel)}]</span>
           </div>
@@ -1152,9 +1163,9 @@ function renderAppList() {
     const item = document.createElement('div');
     item.className = 'process-item';
 
-    const firstLetter = (app.name.charAt(0) || 'A').toUpperCase();
-    const avatarContent = app.icon
-      ? `<img src="${app.icon}" class="process-avatar-img" alt=""/>`
+    const firstLetter = escapeHtml((app.name.charAt(0) || 'A').toUpperCase());
+    const avatarContent = app.icon && /^data:image\//i.test(app.icon)
+      ? `<img src="${escapeHtml(app.icon)}" class="process-avatar-img" alt=""/>`
       : firstLetter;
     const isChecked = !!(app.enabled || app.is_enabled);
 
@@ -1163,10 +1174,10 @@ function renderAppList() {
         <div class="process-avatar">${avatarContent}</div>
         <div class="process-texts">
           <div class="process-name-row">
-            <span class="process-name">${app.name}</span>
-            <span class="process-badge">${app.category || 'Приложение'}</span>
+            <span class="process-name">${escapeHtml(app.name)}</span>
+            <span class="process-badge">${escapeHtml(app.category || 'Приложение')}</span>
           </div>
-          <div class="process-path" title="${app.path}">${app.path}</div>
+          <div class="process-path" title="${escapeHtml(app.path || '')}">${escapeHtml(app.path || '')}</div>
         </div>
       </div>
       <label class="m3-switch">
@@ -1252,13 +1263,17 @@ function updateQuickModeCardUI(mode) {
     modeKey = 'mode_global_short';
     colorClass = 'purple';
     iconSvg = `<svg class="telemetry-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z"/></svg>`;
+  } else if (currentMode === 'direct') {
+    modeKey = 'mode_direct_short';
+    colorClass = 'green';
+    iconSvg = `<svg class="telemetry-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2L4.5 20.29l.71.71L12 18l6.79 3 .71-.71z"/></svg>`;
   }
 
   if (statModeEl) {
     statModeEl.innerText = t(modeKey);
   }
   if (iconBoxEl) {
-    iconBoxEl.className = `telemetry-icon-box ${colorClass}`;
+    iconBoxEl.className = `telemetry-icon-box telemetry-icon-sm ${colorClass}`;
     iconBoxEl.innerHTML = iconSvg;
   }
 
@@ -1282,9 +1297,9 @@ function openQuickModeDropdown() {
   if (quickModeCard) {
     const cardRect = quickModeCard.getBoundingClientRect();
     const dropHeight = quickModeDropdown.offsetHeight || 260;
-    const navEl = document.querySelector('.sidebar');
+    const navEl = document.querySelector('.bottom-nav');
     const navRect = navEl ? navEl.getBoundingClientRect() : null;
-    const bottomLimit = (navRect && navRect.top > window.innerHeight * 0.5 && navRect.height < 120)
+    const bottomLimit = (navRect && navRect.height > 0 && navRect.top > window.innerHeight * 0.5)
       ? navRect.top
       : window.innerHeight;
     const spaceBelow = bottomLimit - cardRect.bottom - 12;
@@ -1354,6 +1369,7 @@ async function selectSplitMode(targetMode) {
     let modeName = t('mode_whitelist_short');
     if (targetMode === 'blacklist') modeName = t('mode_blacklist_short');
     else if (targetMode === 'global') modeName = t('mode_global_short');
+    else if (targetMode === 'direct') modeName = t('mode_direct_short');
 
     showToast(`${t('mode_changed_to')}: ${modeName}`);
   } catch (err) {
@@ -1430,8 +1446,8 @@ function renderCustomLists() {
     const badgeText = isProxy ? (getCurrentLanguage() === 'en' ? 'VPN' : 'В VPN') : (getCurrentLanguage() === 'en' ? 'Direct' : 'Напрямую');
     const badgeClass = isProxy ? 'proxy' : 'direct';
 
-    const countText = `${cl.count || 0} ${t('rules_suffix')}`;
-    const timeText = cl.last_updated || cl.updated_at || '—';
+    const countText = escapeHtml(`${cl.count || 0} ${t('rules_suffix')}`);
+    const timeText = escapeHtml(cl.last_updated || cl.updated_at || '—');
 
     const row = document.createElement('div');
     row.className = 'geo-list-item';
@@ -1684,6 +1700,14 @@ function renderNodeCategoryTabs() {
   const allCount = nodes.length;
   const customCount = nodes.filter(n => !n.subscription_id && !n.subscription_name).length;
 
+  // Reset stale activeNodeCategory if subscription/custom category no longer exists
+  if (state.activeNodeCategory !== 'all') {
+    const validSub = subs.some(s => s.id === state.activeNodeCategory);
+    if (!validSub && !(state.activeNodeCategory === 'custom' && customCount > 0)) {
+      state.activeNodeCategory = 'all';
+    }
+  }
+
   let tabsHtml = `
     <button class="node-tab-chip ${state.activeNodeCategory === 'all' ? 'active' : ''}" data-cat="all">
       ${t('tab_all_nodes')} (${allCount})
@@ -1694,8 +1718,8 @@ function renderNodeCategoryTabs() {
     const subCount = nodes.filter(n => n.subscription_id === sub.id || n.subscription_name === sub.name).length;
     const isActive = state.activeNodeCategory === sub.id;
     tabsHtml += `
-      <button class="node-tab-chip ${isActive ? 'active' : ''}" data-cat="${sub.id}">
-        <span class="node-tab-chip-name privacy-target ${state.settings.privacy_blur ? 'privacy-blurred' : ''}">${sub.name}</span> (${subCount})
+      <button class="node-tab-chip ${isActive ? 'active' : ''}" data-cat="${escapeHtml(sub.id)}">
+        <span class="node-tab-chip-name privacy-target ${state.settings.privacy_blur ? 'privacy-blurred' : ''}">${escapeHtml(sub.name)}</span> (${subCount})
       </button>
     `;
   });
@@ -2001,12 +2025,12 @@ function renderNodesList() {
         <div class="node-radio">
           <div class="node-radio-dot"></div>
         </div>
-        <div class="node-flag-badge" title="${t('country_prefix', 'Страна')}: ${cc}">${flagSvg}</div>
+        <div class="node-flag-badge" title="${t('country_prefix', 'Страна')}: ${escapeHtml(cc)}">${flagSvg}</div>
         <div class="node-details">
           <div class="node-name privacy-target ${isBlurred ? 'privacy-blurred' : ''}">${escapeHtml(displayName)}</div>
           <div class="node-subtext">
-            <span class="badge-protocol ${isWarp ? 'warp' : ''}" title="${escapeHtml(protoLabel)}">${shortBadge}</span>
-            <span class="node-server-ip tabular privacy-target ${isBlurred ? 'privacy-blurred' : ''}">${escapeHtml(node.server)}:${node.port}</span>
+            <span class="badge-protocol ${isWarp ? 'warp' : ''}" title="${escapeHtml(protoLabel)}">${escapeHtml(shortBadge)}</span>
+            <span class="node-server-ip tabular privacy-target ${isBlurred ? 'privacy-blurred' : ''}">${escapeHtml(node.server)}:${escapeHtml(String(node.port))}</span>
             ${node.subscription_name ? `<span class="node-sub-name privacy-target ${isBlurred ? 'privacy-blurred' : ''}">• ${escapeHtml(node.subscription_name)}</span>` : ''}
           </div>
         </div>
@@ -2623,7 +2647,7 @@ async function loadConnections() {
 
     container.scrollTop = savedScrollTop;
   } catch (err) {
-    container.innerHTML = `<div style="padding: 30px; text-align: center; color: var(--error);">Ошибка получения соединений: ${err}</div>`;
+    container.innerHTML = `<div style="padding: 30px; text-align: center; color: var(--error);">Ошибка получения соединений: ${escapeHtml(String(err))}</div>`;
   } finally {
     isUpdatingConnections = false;
   }
@@ -3305,12 +3329,29 @@ if (btnQRCameraToggle) {
   });
 }
 
+function closeModalSafely(modalEl) {
+  if (!modalEl) return;
+  if (modalEl.id === 'modal-logs') {
+    closeLogsModal();
+    return;
+  }
+  if (modalEl.id === 'modal-edit-geo-list') {
+    closeEditGeoModal();
+    return;
+  }
+  if (modalEl.id === 'modal-app-update') {
+    closeUpdateModal();
+    return;
+  }
+  modalEl.classList.remove('open');
+  if (modalEl.id === 'modal-qr') stopQRCamera();
+}
+
 // Close any open modal on overlay click or Escape
 document.querySelectorAll('.modal-overlay').forEach(overlay => {
   overlay.addEventListener('click', (e) => {
     if (e.target === overlay) {
-      overlay.classList.remove('open');
-      if (overlay.id === 'modal-qr') stopQRCamera();
+      closeModalSafely(overlay);
     }
   });
 });
@@ -3318,8 +3359,7 @@ document.querySelectorAll('.modal-overlay').forEach(overlay => {
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     document.querySelectorAll('.modal-overlay.open').forEach(m => {
-      m.classList.remove('open');
-      if (m.id === 'modal-qr') stopQRCamera();
+      closeModalSafely(m);
     });
   }
 });
@@ -3630,15 +3670,15 @@ btnCheckUpdate?.addEventListener('click', async () => {
       showHeaderUpdateBadge(info);
       openUpdateModalWithInfo(info);
       if (settingsUpdateDesc) {
-        settingsUpdateDesc.innerHTML = `<span style="color: #a78bfa; font-weight: 600;">${t('update_new_available')} ${info.latest_version}</span>`;
+        settingsUpdateDesc.innerHTML = `<span style="color: var(--primary); font-weight: 600;">${t('update_new_available')} ${escapeHtml(String(info.latest_version || ''))}</span>`;
       }
     } else {
-      showToast(`${t('update_latest_installed')} (${info ? info.current_version : ''}) ✅`);
+      showToast(`${t('update_latest_installed')} (${info ? info.current_version : ''})`);
       if (settingsUpdateDesc) {
         settingsUpdateDesc.innerHTML = `
-          <span style="color: #4ade80;">✓ ${t('update_latest_installed')} (${info ? info.current_version : ''})</span>
-          <button id="btn-force-open-update" type="button" style="background: none; border: none; color: #a78bfa; text-decoration: underline; cursor: pointer; font-size: 11px; margin-left: 8px;">
-            ${t('update_force_reinstall')}
+          <span style="color: var(--success, #4ade80);">${escapeHtml(t('update_latest_installed'))} (${escapeHtml(String(info ? info.current_version : ''))})</span>
+          <button id="btn-force-open-update" type="button" style="background: none; border: none; color: var(--primary); text-decoration: underline; cursor: pointer; font-size: 11px; margin-left: 8px;">
+            ${escapeHtml(t('update_force_reinstall'))}
           </button>
         `;
         document.getElementById('btn-force-open-update')?.addEventListener('click', () => {

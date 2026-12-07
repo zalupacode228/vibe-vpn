@@ -2,6 +2,7 @@ package singbox
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,6 +25,7 @@ type Controller struct {
 	corePath      string
 	configPath    string
 	cmd           *exec.Cmd
+	exitCh        chan error
 	logFile       *os.File
 	httpClient    *http.Client
 	onStateChange func()
@@ -91,7 +93,7 @@ func (c *Controller) Start(configBytes []byte) error {
 
 	coreDir := filepath.Dir(c.corePath)
 	logPath := filepath.Join(cfgDir, "core.log")
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0666)
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC|os.O_APPEND, 0666)
 	if err != nil {
 		logFile = nil
 	}
@@ -114,10 +116,11 @@ func (c *Controller) Start(configBytes []byte) error {
 		return fmt.Errorf("failed to start sing-box: %w", err)
 	}
 
-	// Monitor process exit via channel
+	// Monitor process exit via single Wait() channel
 	exitChan := make(chan error, 1)
 	go func() {
 		exitChan <- cmd.Wait()
+		close(exitChan)
 	}()
 
 	// Verification: wait 500ms to ensure process didn't exit immediately on error
@@ -133,9 +136,14 @@ func (c *Controller) Start(configBytes []byte) error {
 	}
 
 	c.cmd = cmd
+	c.exitCh = exitChan
 	c.logFile = logFile
 	c.isRunning = true
 	c.status = "Подключено"
+	c.downSpeed = 0
+	c.upSpeed = 0
+	c.totalDown = 0
+	c.totalUp = 0
 
 	// Watch for unexpected process termination during runtime
 	go func() {
@@ -152,6 +160,7 @@ func (c *Controller) Start(configBytes []byte) error {
 				c.logFile = nil
 			}
 			c.cmd = nil
+			c.exitCh = nil
 			c.isRunning = false
 			c.status = "Отключено"
 			c.downSpeed = 0
@@ -182,20 +191,25 @@ func (c *Controller) stopInternal() error {
 		c.stopTraffic = nil
 	}
 	if c.cmd != nil && c.cmd.Process != nil {
-		// Attempt graceful interrupt first so Wintun unhooks cleanly
-		_ = c.cmd.Process.Signal(os.Interrupt)
-		done := make(chan struct{})
-		go func() {
-			_ = c.cmd.Wait()
-			close(done)
-		}()
-		select {
-		case <-done:
-		case <-time.After(1500 * time.Millisecond):
+		// On Windows Signal(os.Interrupt) returns EWINDOWS; only wait if signal actually succeeded.
+		if err := c.cmd.Process.Signal(os.Interrupt); err == nil && c.exitCh != nil {
+			select {
+			case <-c.exitCh:
+			case <-time.After(1500 * time.Millisecond):
+				_ = c.cmd.Process.Kill()
+				<-c.exitCh
+			}
+		} else {
 			_ = c.cmd.Process.Kill()
-			<-done
+			if c.exitCh != nil {
+				select {
+				case <-c.exitCh:
+				case <-time.After(500 * time.Millisecond):
+				}
+			}
 		}
 		c.cmd = nil
+		c.exitCh = nil
 	}
 	if c.logFile != nil {
 		c.logFile.Close()
@@ -296,41 +310,65 @@ func (c *Controller) MeasureProxyDelay(outboundTag string, timeout time.Duration
 }
 
 func (c *Controller) pollTraffic(stop chan struct{}) {
-	client := c.httpClient
-	if client == nil {
-		client = &http.Client{Timeout: 3 * time.Second}
-	}
-	ticker := time.NewTicker(1 * time.Second)
-	defer ticker.Stop()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		<-stop
+		cancel()
+	}()
+
+	// Dedicated streaming client without short per-request timeout; cancelled via ctx on Stop.
+	streamClient := &http.Client{}
 
 	for {
-		select {
-		case <-stop:
+		if ctx.Err() != nil {
 			return
-		case <-ticker.C:
-			req, err := http.NewRequest("GET", "http://127.0.0.1:9090/traffic", nil)
-			if err != nil {
+		}
+		req, err := http.NewRequestWithContext(ctx, "GET", "http://127.0.0.1:9090/traffic", nil)
+		if err != nil {
+			return
+		}
+		req.Header.Set("Authorization", "Bearer "+ClashSecret)
+		resp, err := streamClient.Do(req)
+		if err != nil {
+			select {
+			case <-stop:
+				return
+			case <-time.After(1 * time.Second):
 				continue
 			}
-			req.Header.Set("Authorization", "Bearer "+ClashSecret)
-			resp, err := client.Do(req)
-			if err != nil {
-				continue
-			}
+		}
+
+		dec := json.NewDecoder(resp.Body)
+		for {
 			var t struct {
 				Up   int64 `json:"up"`
 				Down int64 `json:"down"`
 			}
-			dec := json.NewDecoder(resp.Body)
-			if err := dec.Decode(&t); err == nil {
-				c.mu.Lock()
+			if err := dec.Decode(&t); err != nil {
+				break
+			}
+			select {
+			case <-stop:
+				resp.Body.Close()
+				return
+			default:
+			}
+			c.mu.Lock()
+			if c.isRunning {
 				c.downSpeed = t.Down
 				c.upSpeed = t.Up
 				c.totalDown += t.Down
 				c.totalUp += t.Up
-				c.mu.Unlock()
 			}
-			resp.Body.Close()
+			c.mu.Unlock()
+		}
+		resp.Body.Close()
+
+		select {
+		case <-stop:
+			return
+		case <-time.After(500 * time.Millisecond):
 		}
 	}
 }
