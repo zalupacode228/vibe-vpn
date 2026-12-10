@@ -1,10 +1,10 @@
 import './style.css';
-import jsQR from 'jsqr';
 
 import {
   WindowMin,
   WindowToggleMax,
   WindowClose,
+  GetBootstrapData,
   GetSettings,
   SaveSettings,
   GetNodes,
@@ -487,6 +487,8 @@ document.querySelectorAll('.nav-item').forEach(item => {
 
 // 1. Select Fastest Node
 async function handleSelectFastestNode() {
+  if (isTransitioningVPN) return;
+  isTransitioningVPN = true;
   showToast(t('select_fastest') || 'Поиск лучшего сервера...');
   try {
     const best = await SelectFastestNode();
@@ -518,13 +520,22 @@ async function handleSelectFastestNode() {
     showToast(`${t('fastest_selected') || 'Выбран лучший узел'}: ${displayName}${pingStr}`);
   } catch (err) {
     showToast(`Ошибка выбора: ${err}`);
+  } finally {
+    isTransitioningVPN = false;
+    setTimeout(pollTelemetry, 400);
   }
 }
 
 // 2. Real Web Latency Test (HTTPS 204 via active tunnel)
+let isWebTesting = false;
 async function handleWebTest() {
+  if (isWebTesting) return;
+  isWebTesting = true;
   const btn = document.getElementById('btn-web-test');
-  if (btn) btn.classList.add('loading');
+  if (btn) {
+    btn.classList.add('loading');
+    btn.disabled = true;
+  }
   showToast(t('web_test_running') || 'Проверка веб-соединения (HTTP 204)...');
   try {
     const res = await TestWebLatency();
@@ -548,13 +559,23 @@ async function handleWebTest() {
   } catch (err) {
     showToast(`${t('web_test_fail')}: ${err}`);
   } finally {
-    if (btn) btn.classList.remove('loading');
+    isWebTesting = false;
+    if (btn) {
+      btn.classList.remove('loading');
+      btn.disabled = false;
+    }
   }
 }
 
+let isIPChecking = false;
 async function handlePublicIPCheck() {
+  if (isIPChecking) return;
+  isIPChecking = true;
   const btn = document.getElementById('btn-ip-check');
-  if (btn) btn.classList.add('loading');
+  if (btn) {
+    btn.classList.add('loading');
+    btn.disabled = true;
+  }
   showToast(t('ip_checking', 'Проверка внешнего IP...'));
   try {
     const res = await CheckPublicIP();
@@ -574,7 +595,11 @@ async function handlePublicIPCheck() {
   } catch (err) {
     showToast(`${t('ip_check_fail', 'Не удалось определить внешний IP')}: ${err}`);
   } finally {
-    if (btn) btn.classList.remove('loading');
+    isIPChecking = false;
+    if (btn) {
+      btn.classList.remove('loading');
+      btn.disabled = false;
+    }
   }
 }
 
@@ -769,10 +794,12 @@ function renderNodePickerDropdown() {
   // Add click handlers for node items in dropdown
   nodePickerDropdown.querySelectorAll('.node-picker-item').forEach(item => {
     item.addEventListener('click', async () => {
+      if (isTransitioningVPN) return;
       const nodeId = item.dataset.id;
       const selectedNode = state.nodes.find(n => n.id === nodeId);
       if (!selectedNode) return;
 
+      isTransitioningVPN = true;
       closeNodePicker();
       state.activeNodeId = nodeId;
 
@@ -802,6 +829,7 @@ function renderNodePickerDropdown() {
       } catch (err) {
         showToast(`Ошибка переключения: ${err}`);
       } finally {
+        isTransitioningVPN = false;
         setTimeout(pollTelemetry, 500);
       }
     });
@@ -857,9 +885,9 @@ document.addEventListener('click', (e) => {
 });
 
 // Admin Status and Elevation
-async function updateAdminStatus() {
+async function updateAdminStatus(preloadedAdmin) {
   try {
-    const admin = await IsAdmin();
+    const admin = typeof preloadedAdmin === 'boolean' ? preloadedAdmin : await IsAdmin();
     const badge = document.getElementById('btn-admin-status');
     if (!badge) return;
     badge.style.display = 'inline-flex';
@@ -912,8 +940,11 @@ document.getElementById('btn-kill-conflicts')?.addEventListener('click', async (
 });
 
 // VPN Toggle
+let isTransitioningVPN = false;
 const btnPower = document.getElementById('btn-power');
 btnPower.addEventListener('click', async () => {
+  if (isTransitioningVPN) return;
+  isTransitioningVPN = true;
   try {
     btnPower.classList.add('connecting');
     btnPower.style.pointerEvents = 'none';
@@ -934,6 +965,7 @@ btnPower.addEventListener('click', async () => {
     showToast(`Ошибка: ${err}`);
     document.getElementById('btn-hero-logs')?.classList.add('has-error');
   } finally {
+    isTransitioningVPN = false;
     btnPower.classList.remove('connecting');
     btnPower.style.pointerEvents = 'auto';
     setTimeout(pollTelemetry, 400);
@@ -973,8 +1005,10 @@ function updateStatusUI() {
 async function pollTelemetry() {
   try {
     const stats = await GetTrafficStats();
-    state.isConnected = stats.connected;
-    updateStatusUI();
+    if (!isTransitioningVPN) {
+      state.isConnected = stats.connected;
+      updateStatusUI();
+    }
 
     document.getElementById('stat-down-speed').innerText = formatSpeed(stats.down_speed);
     document.getElementById('stat-up-speed').innerText = formatSpeed(stats.up_speed);
@@ -987,8 +1021,31 @@ async function pollTelemetry() {
     document.getElementById('stat-server-ip').innerText = stats.ip || '—';
     updateQuickModeCardUI(state.settings.split_mode || stats.mode);
 
-    if (stats.node_name) {
-      document.getElementById('hero-node-name').innerText = cleanNodeDisplayName(stats.node_name);
+    if (!isTransitioningVPN && stats.node_name) {
+      const heroNameEl = document.getElementById('hero-node-name');
+      const cleaned = cleanNodeDisplayName(stats.node_name);
+      if (heroNameEl && heroNameEl.innerText !== cleaned) {
+        try {
+          const latestId = await GetActiveNodeID();
+          if (latestId && latestId !== state.activeNodeId) {
+            if (!state.nodes.some(n => n.id === latestId)) {
+              state.nodes = (await GetNodes()) || [];
+            }
+            if (state.nodes.some(n => n.id === latestId)) {
+              state.activeNodeId = latestId;
+              updateHeroNodeDisplay();
+              renderNodeCategoryTabs();
+              renderNodesList();
+            } else {
+              heroNameEl.innerText = cleaned;
+            }
+          } else {
+            heroNameEl.innerText = cleaned;
+          }
+        } catch (_) {
+          heroNameEl.innerText = cleaned;
+        }
+      }
     }
     updateDashboardSubWidget();
 
@@ -1099,6 +1156,9 @@ function applyTheme(theme) {
   } else {
     document.documentElement.setAttribute('data-theme', tName);
   }
+  try {
+    localStorage.setItem('vibe_theme', tName);
+  } catch (_) {}
   drawCanvasGraph();
 }
 
@@ -1413,6 +1473,8 @@ document.getElementById('geo-bypass-ru').addEventListener('change', async (e) =>
     await ToggleSmartRule('bypass_ru', val);
     showToast(val ? 'Обход сайтов РФ включен' : 'Обход сайтов РФ отключен');
   } catch (err) {
+    state.settings.bypass_ru = !val;
+    e.target.checked = !val;
     showToast(`Ошибка: ${err}`);
   }
 });
@@ -1424,6 +1486,8 @@ document.getElementById('geo-adblock').addEventListener('change', async (e) => {
     await ToggleSmartRule('adblock', val);
     showToast(val ? 'Блокировка рекламы включена' : 'Блокировка рекламы отключена');
   } catch (err) {
+    state.settings.adblock = !val;
+    e.target.checked = !val;
     showToast(`Ошибка: ${err}`);
   }
 });
@@ -1477,6 +1541,8 @@ function renderCustomLists() {
       try {
         await ToggleCustomList(cl.id, checked);
       } catch (err) {
+        cl.enabled = !checked;
+        e.target.checked = !checked;
         showToast(`Ошибка: ${err}`);
       }
     });
@@ -1501,6 +1567,9 @@ function renderCustomLists() {
 // Quick Presets
 document.querySelectorAll('.preset-chip').forEach(chip => {
   chip.addEventListener('click', async () => {
+    if (chip.dataset.loading === '1') return;
+    chip.dataset.loading = '1';
+    chip.disabled = true;
     const preset = chip.dataset.preset;
     try {
       showToast('Добавление набора...');
@@ -1509,6 +1578,9 @@ document.querySelectorAll('.preset-chip').forEach(chip => {
       loadGeoRules();
     } catch (err) {
       showToast(`Ошибка набора: ${err}`);
+    } finally {
+      chip.dataset.loading = '0';
+      chip.disabled = false;
     }
   });
 });
@@ -1563,6 +1635,8 @@ document.getElementById('btn-close-geo-modal-x').addEventListener('click', close
 document.getElementById('btn-cancel-geo-list').addEventListener('click', closeAddGeoModal);
 
 document.getElementById('btn-confirm-add-geo-list').addEventListener('click', async () => {
+  const btn = document.getElementById('btn-confirm-add-geo-list');
+  if (btn.disabled) return;
   const name = document.getElementById('input-geo-name').value.trim();
   const url = document.getElementById('input-geo-url').value.trim();
   const actionRadio = document.querySelector('input[name="geo-action"]:checked');
@@ -1573,6 +1647,7 @@ document.getElementById('btn-confirm-add-geo-list').addEventListener('click', as
     return;
   }
 
+  btn.disabled = true;
   try {
     showToast('Добавление списка...');
     closeAddGeoModal();
@@ -1581,6 +1656,8 @@ document.getElementById('btn-confirm-add-geo-list').addEventListener('click', as
     loadGeoRules();
   } catch (err) {
     showToast(`Ошибка добавления: ${err}`);
+  } finally {
+    btn.disabled = false;
   }
 });
 
@@ -1764,6 +1841,7 @@ function renderNodeCategoryTabs() {
     }
 
     // Status badge
+    const isEn = getCurrentLanguage() === 'en';
     const badgeEl = document.getElementById('sub-status-badge');
     const badgeTextEl = document.getElementById('sub-status-text');
     let isExpired = false;
@@ -1772,7 +1850,9 @@ function renderNodeCategoryTabs() {
     }
     if (badgeEl && badgeTextEl) {
       badgeEl.className = `sub-status-badge ${isExpired ? 'expired' : 'active'}`;
-      badgeTextEl.innerText = isExpired ? 'Истекла' : 'Активна';
+      badgeTextEl.innerText = isExpired
+        ? (isEn ? 'Expired' : 'Истекла')
+        : (isEn ? 'Active' : 'Активна');
     }
 
     const quotaSection = document.getElementById('sub-traffic-quota-section');
@@ -1797,9 +1877,9 @@ function renderNodeCategoryTabs() {
         const remaining = Math.max(0, activeSub.total - used);
         const pct = Math.min(100, Math.max(0, (used / activeSub.total) * 100));
 
-        if (remEl) remEl.innerText = `Осталось ${formatBytes(remaining)}`;
-        if (totEl) totEl.innerText = `из ${formatBytes(activeSub.total)}`;
-        if (pctEl) pctEl.innerText = `${pct.toFixed(1)}% потрачено`;
+        if (remEl) remEl.innerText = isEn ? `Remaining ${formatBytes(remaining)}` : `Осталось ${formatBytes(remaining)}`;
+        if (totEl) totEl.innerText = isEn ? `of ${formatBytes(activeSub.total)}` : `из ${formatBytes(activeSub.total)}`;
+        if (pctEl) pctEl.innerText = isEn ? `${pct.toFixed(1)}% used` : `${pct.toFixed(1)}% потрачено`;
         if (fillEl) {
           fillEl.style.width = `${pct.toFixed(1)}%`;
           fillEl.className = 'sub-traffic-fill';
@@ -1807,9 +1887,9 @@ function renderNodeCategoryTabs() {
           else if (pct > 75) fillEl.classList.add('warning');
         }
       } else {
-        if (remEl) remEl.innerText = `Трафик: Безлимитный`;
-        if (totEl) totEl.innerText = ``;
-        if (pctEl) pctEl.innerText = `Использовано: ${formatBytes(used)}`;
+        if (remEl) remEl.innerText = isEn ? 'Traffic: Unlimited' : 'Трафик: Безлимитный';
+        if (totEl) totEl.innerText = '';
+        if (pctEl) pctEl.innerText = isEn ? `Used: ${formatBytes(used)}` : `Использовано: ${formatBytes(used)}`;
         if (fillEl) {
           fillEl.style.width = '100%';
           fillEl.className = 'sub-traffic-fill unlimited';
@@ -1821,15 +1901,17 @@ function renderNodeCategoryTabs() {
           const expDate = new Date(activeSub.expire * 1000);
           const now = new Date();
           const diffDays = Math.ceil((expDate - now) / (1000 * 60 * 60 * 24));
-          const dateFormatted = expDate.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' });
-          expEl.innerHTML = `Срок: <b>до ${dateFormatted}</b> ${diffDays > 0 ? `(${diffDays} дн.)` : '(истекла)'}`;
+          const dateFormatted = expDate.toLocaleDateString(isEn ? 'en-US' : 'ru-RU', { day: 'numeric', month: 'short', year: 'numeric' });
+          expEl.innerHTML = isEn
+            ? `Expires: <b>${dateFormatted}</b> ${diffDays > 0 ? `(${diffDays}d)` : '(expired)'}`
+            : `Срок: <b>до ${dateFormatted}</b> ${diffDays > 0 ? `(${diffDays} дн.)` : '(истекла)'}`;
         } else {
-          expEl.innerHTML = `Срок: <b>Бессрочно</b>`;
+          expEl.innerHTML = isEn ? 'Expires: <b>Unlimited</b>' : 'Срок: <b>Бессрочно</b>';
         }
       }
 
-      if (downEl) downEl.innerHTML = `Скачано: <b>${formatBytes(activeSub.download || 0)}</b>`;
-      if (upEl) upEl.innerHTML = `Отдано: <b>${formatBytes(activeSub.upload || 0)}</b>`;
+      if (downEl) downEl.innerHTML = isEn ? `Downloaded: <b>${formatBytes(activeSub.download || 0)}</b>` : `Скачано: <b>${formatBytes(activeSub.download || 0)}</b>`;
+      if (upEl) upEl.innerHTML = isEn ? `Uploaded: <b>${formatBytes(activeSub.upload || 0)}</b>` : `Отдано: <b>${formatBytes(activeSub.upload || 0)}</b>`;
 
     } else {
       // Fallback: no quota headers returned by server
@@ -1838,8 +1920,8 @@ function renderNodeCategoryTabs() {
 
       const countEl = document.getElementById('sub-fallback-nodes-count');
       const updatedEl = document.getElementById('sub-fallback-updated');
-      if (countEl) countEl.innerText = `Узлов: ${subCount}`;
-      if (updatedEl) updatedEl.innerText = `Обновлено: ${activeSub.updated_at || '—'}`;
+      if (countEl) countEl.innerText = isEn ? `Nodes: ${subCount}` : `Узлов: ${subCount}`;
+      if (updatedEl) updatedEl.innerText = isEn ? `Updated: ${activeSub.updated_at || '—'}` : `Обновлено: ${activeSub.updated_at || '—'}`;
     }
   } else if (subCard) {
     subCard.style.display = 'none';
@@ -1874,19 +1956,22 @@ function updateDashboardSubWidget() {
   widget.style.display = 'flex';
 
   // Subtitle: expiration / status (without leaking provider name)
-  let expStr = 'Активна';
+  const isEn = getCurrentLanguage() === 'en';
+  let expStr = isEn ? 'Active' : 'Активна';
   if (activeSub.expire > 0) {
     const expDate = new Date(activeSub.expire * 1000);
     const now = new Date();
     const diffDays = Math.ceil((expDate - now) / (1000 * 60 * 60 * 24));
-    const dateFormatted = expDate.toLocaleDateString(state.language === 'en' ? 'en-US' : 'ru-RU', { day: 'numeric', month: 'short', year: 'numeric' });
+    const dateFormatted = expDate.toLocaleDateString(isEn ? 'en-US' : 'ru-RU', { day: 'numeric', month: 'short', year: 'numeric' });
     if (diffDays > 0) {
-      expStr = `Активна • до ${dateFormatted} (${diffDays} дн.)`;
+      expStr = isEn
+        ? `Active • until ${dateFormatted} (${diffDays}d)`
+        : `Активна • до ${dateFormatted} (${diffDays} дн.)`;
     } else {
-      expStr = `Истекла ${dateFormatted}`;
+      expStr = isEn ? `Expired ${dateFormatted}` : `Истекла ${dateFormatted}`;
     }
   } else {
-    expStr = 'Активна • Бессрочно';
+    expStr = isEn ? 'Active • Unlimited' : 'Активна • Бессрочно';
   }
   const expEl = document.getElementById('dash-sub-exp');
   if (expEl) expEl.innerText = expStr;
@@ -1901,7 +1986,9 @@ function updateDashboardSubWidget() {
     const pct = Math.min(100, Math.max(0, (used / activeSub.total) * 100));
     
     if (statEl) {
-      statEl.innerHTML = `Осталось <b>${formatBytes(remaining)}</b> из ${formatBytes(activeSub.total)}`;
+      statEl.innerHTML = isEn
+        ? `Remaining <b>${formatBytes(remaining)}</b> of ${formatBytes(activeSub.total)}`
+        : `Осталось <b>${formatBytes(remaining)}</b> из ${formatBytes(activeSub.total)}`;
       statEl.classList.toggle('privacy-blurred', !!state.settings.privacy_blur);
     }
     if (fillEl) {
@@ -1913,7 +2000,9 @@ function updateDashboardSubWidget() {
   } else {
     // Unlimited traffic
     if (statEl) {
-      statEl.innerHTML = `Трафик: <b>Безлимитный</b> (исп. ${formatBytes(used)})`;
+      statEl.innerHTML = isEn
+        ? `Traffic: <b>Unlimited</b> (used ${formatBytes(used)})`
+        : `Трафик: <b>Безлимитный</b> (исп. ${formatBytes(used)})`;
       statEl.classList.toggle('privacy-blurred', !!state.settings.privacy_blur);
     }
     if (fillEl) {
@@ -2046,6 +2135,8 @@ function renderNodesList() {
     // Selecting node
     card.addEventListener('click', async (e) => {
       if (e.target.closest('.btn-del-node')) return;
+      if (isTransitioningVPN) return;
+      isTransitioningVPN = true;
       state.activeNodeId = node.id;
       renderNodesList();
 
@@ -2073,6 +2164,7 @@ function renderNodesList() {
       } catch (err) {
         showToast(`Ошибка переключения: ${err}`);
       } finally {
+        isTransitioningVPN = false;
         setTimeout(pollTelemetry, 500);
       }
     });
@@ -2457,8 +2549,11 @@ document.getElementById('btn-cancel-add-node').addEventListener('click', () => {
 });
 
 document.getElementById('btn-confirm-add-node').addEventListener('click', async () => {
+  const btn = document.getElementById('btn-confirm-add-node');
+  if (btn.disabled) return;
   const link = document.getElementById('input-node-link').value.trim();
   if (!link) return;
+  btn.disabled = true;
   try {
     await AddManualNode(link);
     modalAddNode.classList.remove('open');
@@ -2466,6 +2561,8 @@ document.getElementById('btn-confirm-add-node').addEventListener('click', async 
     loadNodes();
   } catch (err) {
     showToast(`Ошибка добавления: ${err}`);
+  } finally {
+    btn.disabled = false;
   }
 });
 
@@ -2560,12 +2657,15 @@ async function loadSubsList() {
 }
 
 document.getElementById('btn-add-sub').addEventListener('click', async () => {
+  const btn = document.getElementById('btn-add-sub');
+  if (btn.disabled) return;
   const name = document.getElementById('input-sub-name').value.trim();
   const url = document.getElementById('input-sub-url').value.trim();
   if (!name || !url) {
     showToast('Введите название и ссылку');
     return;
   }
+  btn.disabled = true;
   try {
     showToast('Загрузка подписки...');
     await AddSubscription(name, url);
@@ -2576,6 +2676,8 @@ document.getElementById('btn-add-sub').addEventListener('click', async () => {
     loadNodes();
   } catch (err) {
     showToast(`Ошибка подписки: ${err}`);
+  } finally {
+    btn.disabled = false;
   }
 });
 
@@ -2704,19 +2806,34 @@ if (btnCopyHwid) {
 const btnGenHwid = document.getElementById('btn-generate-hwid');
 if (btnGenHwid) {
   btnGenHwid.addEventListener('click', async () => {
-    let newHwid = '';
+    if (btnGenHwid.disabled) return;
+    btnGenHwid.disabled = true;
     try {
-      if (typeof GenerateRandomHWID === 'function') {
-        newHwid = await GenerateRandomHWID();
+      let newHwid = '';
+      try {
+        if (typeof GenerateRandomHWID === 'function') {
+          newHwid = await GenerateRandomHWID();
+        }
+      } catch (_) {}
+      if (!newHwid && window.crypto && window.crypto.randomUUID) {
+        newHwid = window.crypto.randomUUID();
       }
-    } catch (_) {}
-    if (!newHwid && window.crypto && window.crypto.randomUUID) {
-      newHwid = window.crypto.randomUUID();
-    }
-    const hwidInput = document.getElementById('set-hwid');
-    if (hwidInput && newHwid) {
-      hwidInput.value = newHwid;
-      showToast(t('hwid_generated', 'Сгенерирован новый случайный HWID'));
+      const hwidInput = document.getElementById('set-hwid');
+      if (hwidInput && newHwid) {
+        const prevHwid = state.settings.hwid;
+        hwidInput.value = newHwid;
+        state.settings.hwid = newHwid;
+        try {
+          await SaveSettings(state.settings);
+          showToast(t('hwid_generated', 'Сгенерирован новый случайный HWID'));
+        } catch (err) {
+          state.settings.hwid = prevHwid;
+          hwidInput.value = prevHwid || '';
+          showToast(`${t('settings_error_save', 'Ошибка сохранения')}: ${err}`);
+        }
+      }
+    } finally {
+      btnGenHwid.disabled = false;
     }
   });
 }
@@ -2821,7 +2938,7 @@ document.getElementById('btn-save-settings').addEventListener('click', async () 
   }
 });
 
-// Instant auto-save for settings toggles
+// Instant auto-save for settings toggles (with rollback on error)
 document.getElementById('set-autostart')?.addEventListener('change', async (e) => {
   const val = e.target.checked;
   state.settings.auto_start = val;
@@ -2829,6 +2946,8 @@ document.getElementById('set-autostart')?.addEventListener('change', async (e) =
     await ToggleSmartRule('auto_start', val);
     showToast(val ? t('toast_autostart_on') : t('toast_autostart_off'));
   } catch (err) {
+    state.settings.auto_start = !val;
+    e.target.checked = !val;
     showToast(`${t('settings_error_save', 'Ошибка сохранения')}: ${err}`);
   }
 });
@@ -2839,6 +2958,8 @@ document.getElementById('set-minimize-tray')?.addEventListener('change', async (
   try {
     await ToggleSmartRule('minimize_to_tray', val);
   } catch (err) {
+    state.settings.minimize_to_tray = !val;
+    e.target.checked = !val;
     showToast(`${t('settings_error_save', 'Ошибка сохранения')}: ${err}`);
   }
 });
@@ -2849,6 +2970,8 @@ document.getElementById('set-killswitch')?.addEventListener('change', async (e) 
   try {
     await ToggleSmartRule('kill_switch', val);
   } catch (err) {
+    state.settings.kill_switch = !val;
+    e.target.checked = !val;
     showToast(`${t('settings_error_save', 'Ошибка сохранения')}: ${err}`);
   }
 });
@@ -2859,6 +2982,8 @@ document.getElementById('set-block-ipv6')?.addEventListener('change', async (e) 
   try {
     await ToggleSmartRule('block_ipv6', val);
   } catch (err) {
+    state.settings.block_ipv6 = !val;
+    e.target.checked = !val;
     showToast(`${t('settings_error_save', 'Ошибка сохранения')}: ${err}`);
   }
 });
@@ -2870,6 +2995,9 @@ document.getElementById('set-warp-detour')?.addEventListener('change', async (e)
     await ToggleSmartRule('warp_detour', val);
     updateWarpHeroBadge();
   } catch (err) {
+    state.settings.warp_detour = !val;
+    e.target.checked = !val;
+    updateWarpHeroBadge();
     showToast(`${t('settings_error_save', 'Ошибка сохранения')}: ${err}`);
   }
 });
@@ -2880,6 +3008,8 @@ document.getElementById('set-auto-subs')?.addEventListener('change', async (e) =
   try {
     await ToggleSmartRule('auto_update_subs', val);
   } catch (err) {
+    state.settings.auto_update_subs = !val;
+    e.target.checked = !val;
     showToast(`${t('settings_error_save', 'Ошибка сохранения')}: ${err}`);
   }
 });
@@ -2890,6 +3020,8 @@ document.getElementById('set-bypass-lan')?.addEventListener('change', async (e) 
   try {
     await ToggleSmartRule('bypass_lan', val);
   } catch (err) {
+    state.settings.bypass_lan = !val;
+    e.target.checked = !val;
     showToast(`${t('settings_error_save', 'Ошибка сохранения')}: ${err}`);
   }
 });
@@ -2900,6 +3032,8 @@ document.getElementById('set-strict-route')?.addEventListener('change', async (e
   try {
     await ToggleSmartRule('strict_route', val);
   } catch (err) {
+    state.settings.strict_route = !val;
+    e.target.checked = !val;
     showToast(`${t('settings_error_save', 'Ошибка сохранения')}: ${err}`);
   }
 });
@@ -2960,12 +3094,22 @@ const qrResultType = document.getElementById('qr-result-type');
 const qrResultText = document.getElementById('qr-result-text');
 const btnConfirmImportQR = document.getElementById('btn-confirm-import-qr');
 
+let jsQRScanner = null;
+async function loadJsQR() {
+  if (!jsQRScanner) {
+    const mod = await import('jsqr');
+    jsQRScanner = mod.default || mod;
+  }
+  return jsQRScanner;
+}
+
 function openQRModal() {
   lastDecodedQRText = null;
   if (qrResultBox) qrResultBox.style.display = 'none';
   if (btnConfirmImportQR) btnConfirmImportQR.style.display = 'none';
   stopQRCamera();
   if (modalQR) modalQR.classList.add('open');
+  loadJsQR().catch(() => {});
 }
 
 function closeQRModal() {
@@ -2977,7 +3121,9 @@ if (btnOpenQR) btnOpenQR.addEventListener('click', openQRModal);
 if (btnCloseQRX) btnCloseQRX.addEventListener('click', closeQRModal);
 if (btnCloseQR) btnCloseQR.addEventListener('click', closeQRModal);
 
-function scanCanvasOrImage(source) {
+function scanCanvasOrImage(source, scanner) {
+  const decodeQR = scanner || jsQRScanner;
+  if (!decodeQR) return null;
   let canvas;
   const w = source.naturalWidth || source.videoWidth || source.width;
   const h = source.naturalHeight || source.videoHeight || source.height;
@@ -2995,7 +3141,7 @@ function scanCanvasOrImage(source) {
 
   const ctx = canvas.getContext('2d');
   let imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  let res = jsQR(imgData.data, canvas.width, canvas.height, {
+  let res = decodeQR(imgData.data, canvas.width, canvas.height, {
     inversionAttempts: 'attemptBoth'
   });
   if (res && res.data) return res.data;
@@ -3011,7 +3157,7 @@ function scanCanvasOrImage(source) {
     const sCtx = sCanvas.getContext('2d');
     sCtx.drawImage(canvas, 0, 0, sw, sh);
     const sData = sCtx.getImageData(0, 0, sw, sh);
-    res = jsQR(sData.data, sw, sh, { inversionAttempts: 'attemptBoth' });
+    res = decodeQR(sData.data, sw, sh, { inversionAttempts: 'attemptBoth' });
     if (res && res.data) return res.data;
   }
 
@@ -3051,8 +3197,11 @@ function processDecodedQR(rawText) {
   showToast(`${t('toast_qr_recognized')}: ${typeLabel}`);
 }
 
+let isImportingQR = false;
 async function executeQRImport(content) {
-  if (!content) return;
+  if (!content || isImportingQR) return;
+  isImportingQR = true;
+  if (btnConfirmImportQR) btnConfirmImportQR.disabled = true;
   const text = content.trim();
   const lower = text.toLowerCase();
 
@@ -3101,6 +3250,9 @@ async function executeQRImport(content) {
   } catch (err) {
     console.error('QR import error:', err);
     showToast(`Ошибка импорта: ${err}`);
+  } finally {
+    isImportingQR = false;
+    if (btnConfirmImportQR) btnConfirmImportQR.disabled = false;
   }
 }
 
@@ -3119,12 +3271,17 @@ function handleQRFile(file) {
   const reader = new FileReader();
   reader.onload = (e) => {
     const img = new Image();
-    img.onload = () => {
-      const decoded = scanCanvasOrImage(img);
-      if (decoded) {
-        processDecodedQR(decoded);
-      } else {
-        showToast(t('toast_qr_not_found'));
+    img.onload = async () => {
+      try {
+        const scanner = await loadJsQR();
+        const decoded = scanCanvasOrImage(img, scanner);
+        if (decoded) {
+          processDecodedQR(decoded);
+        } else {
+          showToast(t('toast_qr_not_found'));
+        }
+      } catch (err) {
+        showToast(`Ошибка QR: ${err}`);
       }
     };
     img.src = e.target.result;
@@ -3254,7 +3411,8 @@ if (btnQRScreen) {
       stream.getTracks().forEach(t => t.stop());
       video.srcObject = null;
 
-      const decoded = scanCanvasOrImage(canvas);
+      const scanner = await loadJsQR();
+      const decoded = scanCanvasOrImage(canvas, scanner);
       if (decoded) {
         processDecodedQR(decoded);
       } else {
@@ -3287,9 +3445,10 @@ async function startQRCamera() {
     if (qrCameraBox) qrCameraBox.style.display = 'flex';
     if (btnQRCameraToggle) btnQRCameraToggle.classList.add('active');
 
+    const scanner = await loadJsQR();
     function tick() {
       if (qrVideo && qrVideo.readyState === qrVideo.HAVE_ENOUGH_DATA) {
-        const decoded = scanCanvasOrImage(qrVideo);
+        const decoded = scanCanvasOrImage(qrVideo, scanner);
         if (decoded) {
           stopQRCamera();
           processDecodedQR(decoded);
@@ -3367,24 +3526,21 @@ window.addEventListener('keydown', (e) => {
 // App Initialization
 async function initApp() {
   try {
-    state.settings = await GetSettings();
+    const boot = await GetBootstrapData();
+    state.settings = boot.settings || {};
+    state.nodes = boot.nodes || [];
+    state.subscriptions = boot.subscriptions || [];
+    state.activeNodeId = boot.active_node_id || (state.nodes.length > 0 ? state.nodes[0].id : '');
     updatePrivacyBlurUI();
 
-    try {
-      const rawVer = await GetAppVersion();
-      const digitsOnly = (rawVer || '').replace(/^v/i, '').trim();
-      const railVerEl = document.getElementById('nav-rail-app-version');
-      if (railVerEl && digitsOnly) {
-        railVerEl.innerText = digitsOnly;
-      }
-    } catch (_) {}
+    const digitsOnly = (boot.app_version || '').replace(/^v/i, '').trim();
+    const railVerEl = document.getElementById('nav-rail-app-version');
+    if (railVerEl && digitsOnly) {
+      railVerEl.innerText = digitsOnly;
+    }
 
     // Detect system language and apply effective language
-    try {
-      detectedSystemLanguage = await GetSystemLanguage();
-    } catch (_) {
-      detectedSystemLanguage = detectSystemLanguage();
-    }
+    detectedSystemLanguage = boot.system_language || detectSystemLanguage();
     const effectiveLang = getEffectiveLanguage(state.settings.language, detectedSystemLanguage);
     applyLanguage(effectiveLang);
     applyTheme(state.settings.theme || 'classic');
@@ -3432,22 +3588,22 @@ async function initApp() {
     });
     updateQuickModeCardUI(mode);
 
-    state.nodes = (await GetNodes()) || [];
-    state.subscriptions = (await GetSubscriptions()) || [];
-    try {
-      state.activeNodeId = await GetActiveNodeID();
-    } catch (_) {
-      if (state.nodes.length > 0) state.activeNodeId = state.nodes[0].id;
-      else state.activeNodeId = '';
-    }
-
+    // Paint initial telemetry immediately from bootstrap payload (no extra IPC round-trip)
+    const initStats = boot.traffic_stats || {};
+    state.isConnected = !!initStats.connected;
     updateStatusUI();
     updateHeroNodeDisplay();
-    updateAdminStatus();
-    checkAndDisplayConflicts();
+    updateAdminStatus(!!boot.is_admin);
+    updateDashboardSubWidget();
+    document.getElementById('stat-down-speed').innerText = formatSpeed(initStats.down_speed);
+    document.getElementById('stat-up-speed').innerText = formatSpeed(initStats.up_speed);
+    document.getElementById('stat-down-total').innerText = `${t('total_prefix', 'Всего')}: ${formatBytes(initStats.total_down)}`;
+    document.getElementById('stat-up-total').innerText = `${t('total_prefix', 'Всего')}: ${formatBytes(initStats.total_up)}`;
+    document.getElementById('stat-ping').innerText = initStats.ping > 0 ? `${initStats.ping} ms` : '— ms';
+    document.getElementById('stat-server-ip').innerText = initStats.ip || '—';
 
-    pollTelemetry();
     state.pollTimer = setInterval(pollTelemetry, 1000);
+    setTimeout(checkAndDisplayConflicts, 800);
 
     EventsOn('tray:error', (msg) => {
       if (msg) {

@@ -67,11 +67,24 @@ func Disable() error {
 
 // IsEnabled checks if autostart is configured either in Task Scheduler or in the registry.
 func IsEnabled() bool {
-	// Check Task Scheduler
-	taskCmd := exec.Command("schtasks", "/Query", "/TN", TaskName)
-	taskCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	if err := taskCmd.Run(); err == nil {
-		return true
+	// Fast path: check Task Scheduler XML directly (avoids ~250ms schtasks.exe spawn when elevated)
+	if sysRoot := os.Getenv("SystemRoot"); sysRoot != "" {
+		taskFile := filepath.Join(sysRoot, "System32", "Tasks", TaskName)
+		if _, err := os.Stat(taskFile); err == nil {
+			return true
+		} else if !os.IsNotExist(err) {
+			taskCmd := exec.Command("schtasks", "/Query", "/TN", TaskName)
+			taskCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+			if taskCmd.Run() == nil {
+				return true
+			}
+		}
+	} else {
+		taskCmd := exec.Command("schtasks", "/Query", "/TN", TaskName)
+		taskCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		if taskCmd.Run() == nil {
+			return true
+		}
 	}
 
 	// Check registry

@@ -30,8 +30,10 @@ var (
 	procTrackPopupMenu     = moduser32.NewProc("TrackPopupMenu")
 	procDestroyMenu        = moduser32.NewProc("DestroyMenu")
 	procLoadIconW          = moduser32.NewProc("LoadIconW")
-	procPostMessageW             = moduser32.NewProc("PostMessageW")
-	procGetWindowThreadProcessId = moduser32.NewProc("GetWindowThreadProcessId")
+	procPostMessageW                = moduser32.NewProc("PostMessageW")
+	procRegisterWindowMessageW      = moduser32.NewProc("RegisterWindowMessageW")
+	procChangeWindowMessageFilterEx = moduser32.NewProc("ChangeWindowMessageFilterEx")
+	procGetWindowThreadProcessId    = moduser32.NewProc("GetWindowThreadProcessId")
 	procGetCurrentProcessId      = modkernel32.NewProc("GetCurrentProcessId")
 	procDestroyIcon        = moduser32.NewProc("DestroyIcon")
 	procDrawIconEx         = moduser32.NewProc("DrawIconEx")
@@ -82,9 +84,10 @@ const (
 	ICON_SMALL = 0
 	ICON_BIG   = 1
 
-	ID_SHOW   = 1001
-	ID_EXIT   = 1002
-	ID_TOGGLE = 1003
+	ID_SHOW      = 1001
+	ID_EXIT      = 1002
+	ID_TOGGLE    = 1003
+	MSGFLT_ALLOW = 1
 )
 
 type Strings struct {
@@ -197,6 +200,8 @@ var (
 	onToggleCallback func()
 	isConnectedFunc  func() bool
 	getStringsFunc   func() Strings
+	activeTray       *Tray
+	wmTaskbarCreated uint32
 )
 
 func clamp01(v float64) float64 {
@@ -376,6 +381,19 @@ func createStyledIcon(baseIcon uintptr, tintRGB *[3]byte, withBadge bool) uintpt
 }
 
 func wndProc(hWnd uintptr, msg uint32, wParam uintptr, lParam uintptr) uintptr {
+	cbMu.RLock()
+	tbMsg := wmTaskbarCreated
+	tr := activeTray
+	cbMu.RUnlock()
+	if tbMsg != 0 && msg == tbMsg && tr != nil {
+		tr.mu.Lock()
+		if tr.hWnd != 0 {
+			procShell_NotifyIconW.Call(NIM_ADD, uintptr(unsafe.Pointer(&tr.nid)))
+		}
+		tr.mu.Unlock()
+		return 0
+	}
+
 	switch msg {
 	case WM_TRAYICON:
 		switch lParam {
@@ -458,8 +476,53 @@ func wndProc(hWnd uintptr, msg uint32, wParam uintptr, lParam uintptr) uintptr {
 	return ret
 }
 
+func themeTint(theme string) *[3]byte {
+	switch theme {
+	case "matte":
+		return &[3]byte{237, 237, 239}
+	case "gunmetal":
+		return &[3]byte{243, 244, 246}
+	case "oled":
+		return &[3]byte{255, 255, 255}
+	case "frost":
+		return &[3]byte{240, 246, 252}
+	default:
+		return nil
+	}
+}
+
+func applyWindowIcon(taskbarIcon uintptr) {
+	if taskbarIcon == 0 {
+		return
+	}
+	wTitle, _ := syscall.UTF16PtrFromString("VPN")
+	hwnd, _, _ := procFindWindowW.Call(0, uintptr(unsafe.Pointer(wTitle)))
+	runtime.KeepAlive(wTitle)
+	if hwnd != 0 {
+		var pid uint32
+		procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+		curPID, _, _ := procGetCurrentProcessId.Call()
+		if pid == uint32(curPID) {
+			procSendMessageW.Call(hwnd, WM_SETICON, ICON_SMALL, taskbarIcon)
+			procSendMessageW.Call(hwnd, WM_SETICON, ICON_BIG, taskbarIcon)
+		}
+	}
+}
+
 func InitTray(
 	tooltip string,
+	onShow func(),
+	onToggle func(),
+	isConnected func() bool,
+	getStrings func() Strings,
+	onExit func(),
+) (*Tray, error) {
+	return InitTrayWithTheme(tooltip, "", onShow, onToggle, isConnected, getStrings, onExit)
+}
+
+func InitTrayWithTheme(
+	tooltip string,
+	theme string,
 	onShow func(),
 	onToggle func(),
 	isConnected func() bool,
@@ -475,6 +538,14 @@ func InitTray(
 	cbMu.Unlock()
 
 	t := &Tray{}
+	tbStr, _ := syscall.UTF16PtrFromString("TaskbarCreated")
+	tbID, _, _ := procRegisterWindowMessageW.Call(uintptr(unsafe.Pointer(tbStr)))
+	runtime.KeepAlive(tbStr)
+	cbMu.Lock()
+	activeTray = t
+	wmTaskbarCreated = uint32(tbID)
+	cbMu.Unlock()
+
 	readyChan := make(chan struct{})
 
 	go func() {
@@ -503,12 +574,17 @@ func InitTray(
 			hInst,
 			0,
 		)
+		runtime.KeepAlive(className)
+		if hWnd != 0 && tbID != 0 && procChangeWindowMessageFilterEx.Find() == nil {
+			procChangeWindowMessageFilterEx.Call(hWnd, tbID, MSGFLT_ALLOW, 0)
+		}
 
 		var hIconBase uintptr
 		ownsBase := false
 		if exePath, err := os.Executable(); err == nil {
 			exePtr, _ := syscall.UTF16PtrFromString(exePath)
 			res, _, _ := procExtractIconW.Call(hInst, uintptr(unsafe.Pointer(exePtr)), 0)
+			runtime.KeepAlive(exePtr)
 			if res > 1 {
 				hIconBase = res
 				ownsBase = true
@@ -517,27 +593,48 @@ func InitTray(
 		if hIconBase == 0 {
 			hIconBase, _, _ = procLoadIconW.Call(0, 32512) // IDI_APPLICATION
 		}
-		hIconOrigOn := createStyledIcon(hIconBase, nil, true)
+
+		var hIconOrigOn, hIconOff, hIconOn uintptr
+		ownsTheme := false
+		if tint := themeTint(theme); tint != nil {
+			newOff := createStyledIcon(hIconBase, tint, false)
+			newOn := createStyledIcon(hIconBase, tint, true)
+			if newOff != 0 {
+				hIconOff = newOff
+			} else {
+				hIconOff = hIconBase
+			}
+			if newOn != 0 {
+				hIconOn = newOn
+			}
+			ownsTheme = true
+		} else {
+			hIconOrigOn = createStyledIcon(hIconBase, nil, true)
+			hIconOff = hIconBase
+			hIconOn = hIconOrigOn
+		}
 
 		t.mu.Lock()
 		t.hWnd = hWnd
 		t.hIconBase = hIconBase
 		t.ownsBase = ownsBase
 		t.hIconOrigOn = hIconOrigOn
-		t.hIconOff = hIconBase
-		t.hIconOn = hIconOrigOn
+		t.hIconOff = hIconOff
+		t.hIconOn = hIconOn
+		t.ownsTheme = ownsTheme
 		t.nid = NOTIFYICONDATAW{
 			cbSize:           uint32(unsafe.Sizeof(NOTIFYICONDATAW{})),
 			hWnd:             hWnd,
 			uID:              1,
 			uFlags:           NIF_MESSAGE | NIF_ICON | NIF_TIP,
 			uCallbackMessage: WM_TRAYICON,
-			hIcon:            hIconBase,
+			hIcon:            hIconOff,
 		}
 		setTipUTF16(&t.nid, tooltip)
 		procShell_NotifyIconW.Call(NIM_ADD, uintptr(unsafe.Pointer(&t.nid)))
 		t.mu.Unlock()
 
+		applyWindowIcon(hIconOff)
 		close(readyChan)
 
 		var msg MSG
@@ -553,6 +650,17 @@ func InitTray(
 
 	<-readyChan
 	return t, nil
+}
+
+// SyncWindowIcon applies the active themed icon to the main VPN window taskbar/titlebar.
+func (t *Tray) SyncWindowIcon() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	icon := t.hIconOff
+	t.mu.Unlock()
+	applyWindowIcon(icon)
 }
 
 func setTipUTF16(nid *NOTIFYICONDATAW, tooltip string) {
@@ -595,17 +703,7 @@ func (t *Tray) SetTheme(theme string) {
 		return
 	}
 
-	var tint *[3]byte
-	switch theme {
-	case "matte":
-		tint = &[3]byte{237, 237, 239}
-	case "gunmetal":
-		tint = &[3]byte{243, 244, 246}
-	case "oled":
-		tint = &[3]byte{255, 255, 255}
-	case "frost":
-		tint = &[3]byte{240, 246, 252}
-	}
+	tint := themeTint(theme)
 
 	t.mu.Lock()
 	if t.hWnd == 0 {
@@ -621,6 +719,9 @@ func (t *Tray) SetTheme(theme string) {
 	}
 
 	if tint == nil {
+		if t.hIconOrigOn == 0 && t.hIconBase != 0 {
+			t.hIconOrigOn = createStyledIcon(t.hIconBase, nil, true)
+		}
 		t.hIconOff = t.hIconBase
 		t.hIconOn = t.hIconOrigOn
 		t.ownsTheme = false
@@ -648,27 +749,17 @@ func (t *Tray) SetTheme(theme string) {
 	procShell_NotifyIconW.Call(NIM_MODIFY, uintptr(unsafe.Pointer(&t.nid)))
 
 	taskbarIcon := t.hIconOff
+	baseIcon := t.hIconBase
+	origOn := t.hIconOrigOn
 	t.mu.Unlock()
 
-	if taskbarIcon != 0 {
-		wTitle, _ := syscall.UTF16PtrFromString("VPN")
-		hwnd, _, _ := procFindWindowW.Call(0, uintptr(unsafe.Pointer(wTitle)))
-		if hwnd != 0 {
-			var pid uint32
-			procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
-			curPID, _, _ := procGetCurrentProcessId.Call()
-			if pid == uint32(curPID) {
-				procSendMessageW.Call(hwnd, WM_SETICON, ICON_SMALL, taskbarIcon)
-				procSendMessageW.Call(hwnd, WM_SETICON, ICON_BIG, taskbarIcon)
-			}
-		}
-	}
+	applyWindowIcon(taskbarIcon)
 
 	if oldOwns {
-		if oldOff != 0 && oldOff != t.hIconBase {
+		if oldOff != 0 && oldOff != baseIcon {
 			procDestroyIcon.Call(oldOff)
 		}
-		if oldOn != 0 && oldOn != t.hIconOrigOn {
+		if oldOn != 0 && oldOn != origOn {
 			procDestroyIcon.Call(oldOn)
 		}
 	}
@@ -693,6 +784,12 @@ func (t *Tray) Close() {
 	if t == nil {
 		return
 	}
+	cbMu.Lock()
+	if activeTray == t {
+		activeTray = nil
+	}
+	cbMu.Unlock()
+
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.hWnd != 0 {

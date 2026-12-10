@@ -5,6 +5,7 @@ build/bin/
 # Executables (ignore build artifacts, keep embedded core)
 *.exe
 !assets/core/sing-box.exe
+!assets/core/sing-box.exe.gz
 
 # Dynamic libraries (ignore local dlls, keep embedded wintun)
 *.dll

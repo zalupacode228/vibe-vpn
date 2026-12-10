@@ -408,6 +408,26 @@ func ParseNodeLink(raw string) *models.Node {
 			node.ID = fmt.Sprintf("ss_%s_%d_%s", node.Server, node.Port, hex.EncodeToString(lh[:4]))
 		}
 
+	case "tuic":
+		if u.User == nil {
+			return nil
+		}
+		node.UUID = u.User.Username()
+		node.Password, _ = u.User.Password()
+		node.SNI = q.Get("sni")
+		node.Mode = q.Get("congestion_control")
+		node.Insecure = q.Get("insecure") == "1" || strings.EqualFold(q.Get("insecure"), "true") ||
+			q.Get("allow_insecure") == "1" || strings.EqualFold(q.Get("allow_insecure"), "true") ||
+			q.Get("allowInsecure") == "1" || strings.EqualFold(q.Get("allowInsecure"), "true")
+		if alpnStr := q.Get("alpn"); alpnStr != "" {
+			for _, p := range strings.Split(alpnStr, ",") {
+				if p = strings.TrimSpace(p); p != "" {
+					node.ALPN = append(node.ALPN, p)
+				}
+			}
+		}
+		node.ProtocolLabel = "TUIC"
+
 	case "warp", "wireguard":
 		node.ProtocolLabel = "WARP"
 

@@ -6,16 +6,18 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
-	"github.com/wailsapp/wails/v2/pkg/runtime"
+	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 //go:embed all:frontend/dist
@@ -44,6 +46,7 @@ func isAdmin() bool {
 func activateExistingWindow() {
 	wTitle, _ := syscall.UTF16PtrFromString("VPN")
 	hwnd, _, _ := procFindWindowW.Call(0, uintptr(unsafe.Pointer(wTitle)))
+	runtime.KeepAlive(wTitle)
 	if hwnd != 0 {
 		procShowWindow.Call(hwnd, 5) // SW_SHOW
 		procShowWindow.Call(hwnd, 9) // SW_RESTORE
@@ -58,18 +61,29 @@ func releaseSingleInstanceMutex() {
 	}
 }
 
-func checkSingleInstanceMutex() bool {
+func tryAcquireSingleInstanceMutex() bool {
 	name, _ := syscall.UTF16PtrFromString("Local\\VPN_App_Single_Instance_Mutex_9a8b")
 	handle, _, err := procCreateMutexW.Call(0, 1, uintptr(unsafe.Pointer(name)))
+	runtime.KeepAlive(name)
 	const (
 		ERROR_ACCESS_DENIED  = 5
 		ERROR_ALREADY_EXISTS = 183
 	)
 	if err == syscall.Errno(ERROR_ALREADY_EXISTS) || (handle == 0 && err == syscall.Errno(ERROR_ACCESS_DENIED)) {
-		activateExistingWindow()
+		if handle != 0 {
+			procCloseHandle.Call(handle)
+		}
 		return false
 	}
 	appMutexHandle = handle
+	return true
+}
+
+func checkSingleInstanceMutex() bool {
+	if !tryAcquireSingleInstanceMutex() {
+		activateExistingWindow()
+		return false
+	}
 	return true
 }
 
@@ -98,6 +112,10 @@ func elevateProcess() bool {
 		uintptr(unsafe.Pointer(cwd)),
 		1, // SW_SHOWNORMAL
 	)
+	runtime.KeepAlive(verb)
+	runtime.KeepAlive(file)
+	runtime.KeepAlive(params)
+	runtime.KeepAlive(cwd)
 	return ret > 32
 }
 
@@ -115,28 +133,51 @@ func main() {
 		os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGS", existingArgs+" "+optArgs)
 	}
 
-	if !checkSingleInstanceMutex() {
-		os.Exit(0)
-	}
-
 	isAutoStart := false
-	noElevate := false
-	for _, a := range os.Args {
-		if a == "--no-elevate" {
-			noElevate = true
+	if !isBindingsBuild {
+		restartWait := false
+		for _, a := range os.Args[1:] {
+			if a == "--restart-wait" {
+				restartWait = true
+				break
+			}
 		}
-		if a == "--autostart" || a == "--minimized" {
-			isAutoStart = true
+		if restartWait {
+			time.Sleep(800 * time.Millisecond)
+			acquired := false
+			for i := 0; i < 6; i++ {
+				if tryAcquireSingleInstanceMutex() {
+					acquired = true
+					break
+				}
+				time.Sleep(250 * time.Millisecond)
+			}
+			if !acquired {
+				activateExistingWindow()
+				os.Exit(0)
+			}
+		} else if !checkSingleInstanceMutex() {
+			os.Exit(0)
 		}
-	}
 
-	if !isAdmin() && !noElevate {
-		releaseSingleInstanceMutex()
-		if elevateProcess() {
-			os.Exit(0)
+		noElevate := false
+		for _, a := range os.Args {
+			if a == "--no-elevate" {
+				noElevate = true
+			}
+			if a == "--autostart" || a == "--minimized" {
+				isAutoStart = true
+			}
 		}
-		if !checkSingleInstanceMutex() {
-			os.Exit(0)
+
+		if !isAdmin() && !noElevate {
+			releaseSingleInstanceMutex()
+			if elevateProcess() {
+				os.Exit(0)
+			}
+			if !checkSingleInstanceMutex() {
+				os.Exit(0)
+			}
 		}
 	}
 
@@ -147,7 +188,7 @@ func main() {
 	go func() {
 		<-sigChan
 		if app.ctx != nil {
-			runtime.Quit(app.ctx)
+			wailsRuntime.Quit(app.ctx)
 		} else {
 			app.shutdown(context.Background())
 			os.Exit(0)
@@ -179,10 +220,10 @@ func main() {
 			UniqueId: "e9f0c23a-7a54-4a57-b087-vpn-client-single",
 			OnSecondInstanceLaunch: func(secondInstanceData options.SecondInstanceData) {
 				if app.ctx != nil {
-					runtime.WindowShow(app.ctx)
-					runtime.WindowUnminimise(app.ctx)
-					runtime.WindowSetAlwaysOnTop(app.ctx, true)
-					runtime.WindowSetAlwaysOnTop(app.ctx, false)
+					wailsRuntime.WindowShow(app.ctx)
+					wailsRuntime.WindowUnminimise(app.ctx)
+					wailsRuntime.WindowSetAlwaysOnTop(app.ctx, true)
+					wailsRuntime.WindowSetAlwaysOnTop(app.ctx, false)
 				}
 			},
 		},

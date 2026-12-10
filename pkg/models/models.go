@@ -32,6 +32,7 @@ type Node struct {
 	Country          string                 `json:"country,omitempty"`
 	PrivateKey       string                 `json:"private_key,omitempty"`
 	PeerPublicKey    string                 `json:"peer_public_key,omitempty"`
+	PresharedKey     string                 `json:"preshared_key,omitempty"`
 	LocalAddress     string                 `json:"local_address,omitempty"`
 	Reserved         []int                  `json:"reserved,omitempty"`
 	RawOutbound      map[string]interface{} `json:"raw_outbound,omitempty"`
@@ -181,4 +182,15 @@ type UpdateInfo struct {
 	DownloadURL    string `json:"download_url"`
 	AssetSize      int64  `json:"asset_size"`
 	PublishedAt    string `json:"published_at"`
+}
+
+type BootstrapData struct {
+	Settings       Settings       `json:"settings"`
+	Nodes          []Node         `json:"nodes"`
+	Subscriptions  []Subscription `json:"subscriptions"`
+	ActiveNodeID   string         `json:"active_node_id"`
+	AppVersion     string         `json:"app_version"`
+	SystemLanguage string         `json:"system_language"`
+	IsAdmin        bool           `json:"is_admin"`
+	TrafficStats   TrafficStats   `json:"traffic_stats"`
 }

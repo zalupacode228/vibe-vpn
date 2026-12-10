@@ -1,8 +1,10 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"embed"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -33,9 +36,9 @@ import (
 	"vibe-go/pkg/warp"
 )
 
-const AppVersion = "v1.2.2"
+const AppVersion = "v1.2.3"
 
-//go:embed assets/core/sing-box.exe assets/core/wintun.dll
+//go:embed assets/core/sing-box.exe.gz assets/core/wintun.dll
 var embeddedCore embed.FS
 
 type App struct {
@@ -44,11 +47,31 @@ type App struct {
 	controller   *singbox.Controller
 	builder      *singbox.ConfigBuilder
 	tray         *tray.Tray
+	trayMu       sync.Mutex
+	trayClosed   bool
+	coreReady    chan struct{}
 	activeNodeID string
 	mu           sync.RWMutex
 	vpnMu        sync.Mutex
 	reloadMu     sync.Mutex
 	reloadTimer  *time.Timer
+}
+
+func (a *App) getTray() *tray.Tray {
+	a.trayMu.Lock()
+	defer a.trayMu.Unlock()
+	return a.tray
+}
+
+func (a *App) closeTray() {
+	a.trayMu.Lock()
+	a.trayClosed = true
+	tr := a.tray
+	a.tray = nil
+	a.trayMu.Unlock()
+	if tr != nil {
+		tr.Close()
+	}
 }
 
 func findNodeByID(nodes []models.Node, id string) *models.Node {
@@ -95,10 +118,15 @@ func NewApp() *App {
 		storage:      s,
 		controller:   singbox.NewController(),
 		builder:      singbox.NewConfigBuilder(),
+		coreReady:    make(chan struct{}),
 		activeNodeID: activeID,
 	}
 	app.controller.SetOnStateChange(app.updateTrayStatus)
-	app.unpackEmbeddedCore()
+	if !isBindingsBuild {
+		go app.unpackEmbeddedCore()
+	} else {
+		close(app.coreReady)
+	}
 	return app
 }
 
@@ -133,16 +161,22 @@ func (a *App) trayStrings() tray.Strings {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
-	a.unpackEmbeddedCore()
 	settings := a.storage.LoadSettings()
 	if settings.AutoStart {
-		_ = autostart.Enable()
+		go func() {
+			_ = autostart.Enable()
+		}()
 	}
+	go a.initTrayAsync(settings)
+	go a.startSubscriptionAutoUpdater()
+}
+
+func (a *App) initTrayAsync(settings models.Settings) {
 	initTip := "VibeVPN — Отключено"
 	if a.effectiveLanguage() == "en" {
 		initTip = "VibeVPN — Disconnected"
 	}
-	t, err := tray.InitTray(initTip, func() {
+	t, err := tray.InitTrayWithTheme(initTip, settings.Theme, func() {
 		if a.ctx != nil {
 			runtime.WindowShow(a.ctx)
 			runtime.WindowUnminimise(a.ctx)
@@ -162,16 +196,25 @@ func (a *App) startup(ctx context.Context) {
 			runtime.Quit(a.ctx)
 		}
 	})
-	if err == nil {
-		a.tray = t
-		a.tray.SetTheme(settings.Theme)
-		a.updateTrayStatus()
-		go a.startTrayTooltipUpdater()
+	if err != nil {
+		return
 	}
-	go a.startSubscriptionAutoUpdater()
+	a.trayMu.Lock()
+	if a.trayClosed {
+		a.trayMu.Unlock()
+		t.Close()
+		return
+	}
+	a.tray = t
+	a.trayMu.Unlock()
+
+	a.updateTrayStatus()
+	go a.startTrayTooltipUpdater()
 }
 
 func (a *App) unpackEmbeddedCore() {
+	defer close(a.coreReady)
+
 	appData := a.storage.GetAppDir()
 	coreDir := filepath.Join(appData, "core")
 	_ = os.MkdirAll(coreDir, 0755)
@@ -180,36 +223,110 @@ func (a *App) unpackEmbeddedCore() {
 	verBytes, _ := os.ReadFile(versionFile)
 	versionMismatch := strings.TrimSpace(string(verBytes)) != AppVersion
 
-	unpackIfChanged := func(srcPath, dstPath string, perm os.FileMode) {
+	unpackRawIfChanged := func(srcPath, dstPath string, perm os.FileMode) bool {
 		f, err := embeddedCore.Open(srcPath)
 		if err != nil {
-			return
+			return false
 		}
 		srcInfo, err := f.Stat()
-		f.Close()
 		if err != nil {
-			return
+			f.Close()
+			return false
+		}
+		if !versionMismatch {
+			if dstInfo, err := os.Stat(dstPath); err == nil && dstInfo.Size() == srcInfo.Size() && dstInfo.Size() > 0 {
+				f.Close()
+				return true
+			}
+		}
+		tmpPath := dstPath + ".tmp"
+		out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+		if err != nil {
+			f.Close()
+			return false
+		}
+		_, copyErr := io.Copy(out, f)
+		f.Close()
+		closeErr := out.Close()
+		if copyErr != nil || closeErr != nil {
+			_ = os.Remove(tmpPath)
+			return false
+		}
+		if err := os.Rename(tmpPath, dstPath); err != nil {
+			_ = os.Remove(tmpPath)
+			return false
+		}
+		return true
+	}
+
+	unpackGzipIfChanged := func(srcPath, dstPath string, perm os.FileMode) bool {
+		f, err := embeddedCore.Open(srcPath)
+		if err != nil {
+			return false
+		}
+		defer f.Close()
+
+		srcInfo, err := f.Stat()
+		if err != nil || srcInfo.Size() < 4 {
+			return false
+		}
+		rs, ok := f.(io.ReadSeeker)
+		if !ok {
+			return false
 		}
 
 		if !versionMismatch {
-			if dstInfo, err := os.Stat(dstPath); err == nil && dstInfo.Size() == srcInfo.Size() && dstInfo.Size() > 0 {
-				return
+			var trailer [4]byte
+			if _, err := rs.Seek(-4, io.SeekEnd); err == nil {
+				if _, err := io.ReadFull(rs, trailer[:]); err == nil {
+					expectedSize := int64(binary.LittleEndian.Uint32(trailer[:]))
+					if expectedSize > 0 {
+						if dstInfo, err := os.Stat(dstPath); err == nil && dstInfo.Size() == expectedSize {
+							return true
+						}
+					}
+				}
+			}
+			if _, err := rs.Seek(0, io.SeekStart); err != nil {
+				return false
 			}
 		}
 
-		if data, err := embeddedCore.ReadFile(srcPath); err == nil {
-			_ = os.WriteFile(dstPath, data, perm)
+		gzr, err := gzip.NewReader(rs)
+		if err != nil {
+			return false
 		}
+		defer gzr.Close()
+
+		tmpPath := dstPath + ".tmp"
+		out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+		if err != nil {
+			return false
+		}
+		_, copyErr := io.Copy(out, gzr)
+		closeErr := out.Close()
+		if copyErr != nil || closeErr != nil {
+			_ = os.Remove(tmpPath)
+			return false
+		}
+		if err := os.Rename(tmpPath, dstPath); err != nil {
+			_ = os.Remove(tmpPath)
+			return false
+		}
+		return true
 	}
 
-	unpackIfChanged("assets/core/sing-box.exe", filepath.Join(coreDir, "sing-box.exe"), 0755)
-	unpackIfChanged("assets/core/wintun.dll", filepath.Join(coreDir, "wintun.dll"), 0644)
-	if versionMismatch {
+	okCore := unpackGzipIfChanged("assets/core/sing-box.exe.gz", filepath.Join(coreDir, "sing-box.exe"), 0755)
+	okTun := unpackRawIfChanged("assets/core/wintun.dll", filepath.Join(coreDir, "wintun.dll"), 0644)
+	if versionMismatch && okCore && okTun {
 		_ = os.WriteFile(versionFile, []byte(AppVersion), 0644)
 	}
 }
 
 func (a *App) domReady(ctx context.Context) {
+	if tr := a.getTray(); tr != nil {
+		go tr.SyncWindowIcon()
+	}
 	// Trim startup peaks after WebView2 finishes initial script compilation and asset loading
 	go func() {
 		time.Sleep(3 * time.Second)
@@ -228,9 +345,7 @@ func (a *App) shutdown(ctx context.Context) {
 	a.vpnMu.Lock()
 	defer a.vpnMu.Unlock()
 
-	if a.tray != nil {
-		a.tray.Close()
-	}
+	a.closeTray()
 	if a.controller != nil {
 		_ = a.controller.Stop()
 	}
@@ -284,6 +399,68 @@ func (a *App) SelectExeFile() (string, error) {
 	})
 }
 
+// GetBootstrapData returns everything needed for the first UI frame in a single IPC call.
+func (a *App) GetBootstrapData() models.BootstrapData {
+	settings := a.storage.LoadSettings()
+	nodes := a.storage.LoadNodes()
+	subsList := a.storage.LoadSubscriptions()
+
+	a.mu.RLock()
+	curID := a.activeNodeID
+	a.mu.RUnlock()
+
+	active := findNodeByID(nodes, curID)
+	if active == nil && len(nodes) > 0 {
+		active = &nodes[0]
+	}
+	if active != nil && active.ID != curID {
+		a.mu.Lock()
+		a.activeNodeID = active.ID
+		a.mu.Unlock()
+		curID = active.ID
+	}
+	settings.ActiveNodeID = curID
+
+	running, _, down, up, totalDown, totalUp := a.controller.GetStatus()
+	var nodeName, serverIP string
+	var ping int
+	if active != nil {
+		nodeName = active.Name
+		serverIP = active.Server
+		ping = active.Ping
+	}
+	modeStr := "Белый список"
+	switch settings.SplitMode {
+	case "blacklist":
+		modeStr = "Черный список"
+	case "global":
+		modeStr = "Весь трафик (Global)"
+	case "direct":
+		modeStr = "Прямой (Bypass)"
+	}
+
+	return models.BootstrapData{
+		Settings:       settings,
+		Nodes:          nodes,
+		Subscriptions:  subsList,
+		ActiveNodeID:   curID,
+		AppVersion:     AppVersion,
+		SystemLanguage: a.GetSystemLanguage(),
+		IsAdmin:        isAdmin(),
+		TrafficStats: models.TrafficStats{
+			Connected: running,
+			DownSpeed: down,
+			UpSpeed:   up,
+			TotalDown: totalDown,
+			TotalUp:   totalUp,
+			Ping:      ping,
+			IP:        serverIP,
+			NodeName:  nodeName,
+			Mode:      modeStr,
+		},
+	}
+}
+
 // Settings
 func (a *App) GetSettings() models.Settings {
 	s := a.storage.LoadSettings()
@@ -312,8 +489,10 @@ func (a *App) SaveSettings(settings models.Settings) error {
 
 	err := a.storage.SaveSettings(settings)
 	if err == nil {
-		if oldSettings.Theme != settings.Theme && a.tray != nil {
-			a.tray.SetTheme(settings.Theme)
+		if oldSettings.Theme != settings.Theme {
+			if tr := a.getTray(); tr != nil {
+				tr.SetTheme(settings.Theme)
+			}
 		}
 		a.updateTrayStatus()
 		if oldSettings.RemoteDNS != settings.RemoteDNS ||
@@ -339,8 +518,8 @@ func (a *App) SetTheme(theme string) error {
 	if err := a.storage.SaveSettings(s); err != nil {
 		return err
 	}
-	if a.tray != nil {
-		a.tray.SetTheme(theme)
+	if tr := a.getTray(); tr != nil {
+		tr.SetTheme(theme)
 	}
 	return nil
 }
@@ -408,9 +587,9 @@ func (a *App) AddManualNode(link string) (*models.Node, error) {
 	}
 
 	nodes := a.storage.LoadNodes()
-	// Check if already exists
+	// Check if exact same node already exists (by content-hashed ID, allowing multiple SNI/UUIDs on same Server:Port)
 	for _, n := range nodes {
-		if n.ID == node.ID || (n.Server == node.Server && n.Port == node.Port) {
+		if n.ID == node.ID {
 			return &n, nil
 		}
 	}
@@ -871,6 +1050,7 @@ func (a *App) RestartAsAdmin() error {
 
 	verb, _ := syscall.UTF16PtrFromString("runas")
 	file, _ := syscall.UTF16PtrFromString(exe)
+	params, _ := syscall.UTF16PtrFromString("--restart-wait")
 	cwd, _ := syscall.UTF16PtrFromString(filepath.Dir(exe))
 
 	releaseSingleInstanceMutex()
@@ -879,21 +1059,32 @@ func (a *App) RestartAsAdmin() error {
 		0,
 		uintptr(unsafe.Pointer(verb)),
 		uintptr(unsafe.Pointer(file)),
-		0,
+		uintptr(unsafe.Pointer(params)),
 		uintptr(unsafe.Pointer(cwd)),
 		1, // SW_SHOWNORMAL
 	)
+	goruntime.KeepAlive(verb)
+	goruntime.KeepAlive(file)
+	goruntime.KeepAlive(params)
+	goruntime.KeepAlive(cwd)
 	if ret <= 32 {
 		checkSingleInstanceMutex()
 		return fmt.Errorf("повышение прав отменено или ошибка (код %d)", ret)
 	}
 
-	if a.tray != nil {
-		a.tray.Close()
+	a.reloadMu.Lock()
+	if a.reloadTimer != nil {
+		a.reloadTimer.Stop()
+		a.reloadTimer = nil
 	}
+	a.reloadMu.Unlock()
+
+	a.closeTray()
+	a.vpnMu.Lock()
 	if a.controller != nil {
 		_ = a.controller.Stop()
 	}
+	a.vpnMu.Unlock()
 
 	os.Exit(0)
 	return nil
@@ -1508,6 +1699,9 @@ func (a *App) ToggleVPN(enabled bool) (bool, string, error) {
 		return false, fmt.Sprintf("Ошибка конфигурации: %v", err), err
 	}
 
+	if a.coreReady != nil {
+		<-a.coreReady
+	}
 	if err := a.controller.Start(configBytes); err != nil {
 		return false, fmt.Sprintf("Ошибка запуска sing-box: %v", err), err
 	}
@@ -1615,6 +1809,7 @@ func formatTraySpeed(bytesPerSec float64) string {
 func (a *App) startTrayTooltipUpdater() {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	wasRunning := false
 	for {
 		if a.ctx != nil {
 			select {
@@ -1625,14 +1820,17 @@ func (a *App) startTrayTooltipUpdater() {
 		} else {
 			<-ticker.C
 		}
-		if a.controller.IsRunning() {
+		running := a.controller.IsRunning()
+		if running || wasRunning {
 			a.updateTrayStatus()
 		}
+		wasRunning = running
 	}
 }
 
 func (a *App) updateTrayStatus() {
-	if a.tray == nil {
+	tr := a.getTray()
+	if tr == nil {
 		return
 	}
 	running, _, down, up, _, _ := a.controller.GetStatus()
@@ -1675,7 +1873,7 @@ func (a *App) updateTrayStatus() {
 			tip = fmt.Sprintf("Отключено\nУзел: %s\nРежим: %s", nodeLine, modeLine)
 		}
 	}
-	a.tray.UpdateState(running, tip)
+	tr.UpdateState(running, tip)
 }
 
 func (a *App) GetTrafficStats() models.TrafficStats {
@@ -1976,9 +2174,7 @@ func (a *App) DownloadAndApplyUpdate(downloadURL string) error {
 		_ = a.controller.Stop()
 	}
 	a.vpnMu.Unlock()
-	if a.tray != nil {
-		a.tray.Close()
-	}
+	a.closeTray()
 
 	// PowerShell script to wait for this process to exit, move new exe over old exe, and start it
 	psScript := fmt.Sprintf(`

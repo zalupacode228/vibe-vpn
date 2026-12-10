@@ -2827,6 +2827,15 @@ body {
     padding: 2px 4px 2px 6px;
     font-size: 10px;
   }
+  .setting-row {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .setting-input,
+  .setting-select {
+    width: 100%;
+    max-width: 240px;
+  }
   .mode-grid {
     grid-template-columns: 1fr;
   }

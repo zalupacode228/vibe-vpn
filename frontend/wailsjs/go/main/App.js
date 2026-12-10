@@ -82,6 +82,10 @@ export function GetAppVersion() {
   return window['go']['main']['App']['GetAppVersion']();
 }
 
+export function GetBootstrapData() {
+  return window['go']['main']['App']['GetBootstrapData']();
+}
+
 export function GetConnections() {
   return window['go']['main']['App']['GetConnections']();
 }
