@@ -1,13 +1,97 @@
 package singbox
 
 import (
+	"compress/gzip"
+	"encoding/binary"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 	"vibe-go/pkg/models"
+	"vibe-go/pkg/subs"
+	"vibe-go/pkg/warp"
 )
+
+var (
+	testSingBoxOnce sync.Once
+	testSingBoxPath string
+	testSingBoxErr  error
+)
+
+func findSingBoxBinary(t *testing.T) string {
+	t.Helper()
+	testSingBoxOnce.Do(func() {
+		rawAsset := filepath.Join("..", "..", "assets", "core", "sing-box.exe")
+		if st, err := os.Stat(rawAsset); err == nil && !st.IsDir() && st.Size() > 0 {
+			testSingBoxPath = rawAsset
+			return
+		}
+
+		gzAsset := filepath.Join("..", "..", "assets", "core", "sing-box.exe.gz")
+		appDataCore := filepath.Join(os.Getenv("APPDATA"), "VPN", "core", "sing-box.exe")
+		if f, err := os.Open(gzAsset); err == nil {
+			defer f.Close()
+			if st, sErr := f.Stat(); sErr == nil && st.Size() >= 4 {
+				var trailer [4]byte
+				if _, rErr := f.ReadAt(trailer[:], st.Size()-4); rErr == nil {
+					expectedSize := int64(binary.LittleEndian.Uint32(trailer[:]))
+					if appSt, aErr := os.Stat(appDataCore); aErr == nil && appSt.Size() == expectedSize {
+						testSingBoxPath = appDataCore
+						return
+					}
+					cached := filepath.Join(os.TempDir(), fmt.Sprintf("vibevpn_test_singbox_%d.exe", expectedSize))
+					if cSt, cErr := os.Stat(cached); cErr == nil && cSt.Size() == expectedSize {
+						testSingBoxPath = cached
+						return
+					}
+					if _, seekErr := f.Seek(0, io.SeekStart); seekErr == nil {
+						if gzr, gzErr := gzip.NewReader(f); gzErr == nil {
+							tmpPath := cached + ".tmp"
+							if out, oErr := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755); oErr == nil {
+								_, copyErr := io.Copy(out, gzr)
+								out.Close()
+								gzr.Close()
+								if copyErr == nil && os.Rename(tmpPath, cached) == nil {
+									testSingBoxPath = cached
+									return
+								}
+								_ = os.Remove(tmpPath)
+							} else {
+								gzr.Close()
+							}
+						}
+					}
+				}
+			}
+		}
+
+		if st, err := os.Stat(appDataCore); err == nil && !st.IsDir() && st.Size() > 0 {
+			testSingBoxPath = appDataCore
+			return
+		}
+		testSingBoxErr = fmt.Errorf("sing-box.exe not found in assets/core (.exe/.exe.gz) or APPDATA")
+	})
+	if testSingBoxErr != nil {
+		t.Fatal(testSingBoxErr)
+	}
+	return testSingBoxPath
+}
+
+func runSingBoxCheck(t *testing.T, name string, cfgBytes []byte) {
+	t.Helper()
+	sbPath := findSingBoxBinary(t)
+	tmpFile := filepath.Join(t.TempDir(), name+".json")
+	if err := os.WriteFile(tmpFile, cfgBytes, 0644); err != nil {
+		t.Fatalf("Failed to write tmp config: %v", err)
+	}
+	if out, err := exec.Command(sbPath, "check", "-c", tmpFile).CombinedOutput(); err != nil {
+		t.Fatalf("sing-box check failed (%s): %v\nOutput: %s\nConfig:\n%s", name, err, string(out), string(cfgBytes))
+	}
+}
 
 func TestGenerateConfigVLESS(t *testing.T) {
 	b := NewConfigBuilder()
@@ -48,22 +132,7 @@ func TestGenerateConfigVLESS(t *testing.T) {
 		t.Fatalf("GenerateConfig error: %v", err)
 	}
 
-	tmpFile := filepath.Join(os.TempDir(), "test_vless_check.json")
-	if err := os.WriteFile(tmpFile, cfgBytes, 0644); err != nil {
-		t.Fatalf("Failed to write tmp file: %v", err)
-	}
-	defer os.Remove(tmpFile)
-
-	appData := os.Getenv("APPDATA")
-	sbPath := filepath.Join(appData, "VPN", "core", "sing-box.exe")
-	if _, err := os.Stat(sbPath); err != nil {
-		t.Skip("sing-box.exe not found at APPDATA/VPN/core")
-	}
-
-	out, err := exec.Command(sbPath, "check", "-c", tmpFile).CombinedOutput()
-	if err != nil {
-		t.Fatalf("sing-box check failed: %v\nOutput: %s\nConfig:\n%s", err, string(out), string(cfgBytes))
-	}
+	runSingBoxCheck(t, "test_vless_check", cfgBytes)
 }
 
 func TestGenerateConfigAWG(t *testing.T) {
@@ -102,22 +171,7 @@ func TestGenerateConfigAWG(t *testing.T) {
 		t.Fatalf("GenerateConfig error: %v", err)
 	}
 
-	tmpFile := filepath.Join(os.TempDir(), "test_awg_check.json")
-	if err := os.WriteFile(tmpFile, cfgBytes, 0644); err != nil {
-		t.Fatalf("Failed to write tmp file: %v", err)
-	}
-	defer os.Remove(tmpFile)
-
-	appData := os.Getenv("APPDATA")
-	sbPath := filepath.Join(appData, "VPN", "core", "sing-box.exe")
-	if _, err := os.Stat(sbPath); err != nil {
-		t.Skip("sing-box.exe not found at APPDATA/VPN/core")
-	}
-
-	out, err := exec.Command(sbPath, "check", "-c", tmpFile).CombinedOutput()
-	if err != nil {
-		t.Fatalf("sing-box check failed: %v\nOutput: %s\nConfig:\n%s", err, string(out), string(cfgBytes))
-	}
+	runSingBoxCheck(t, "test_awg_check", cfgBytes)
 }
 
 func TestGenerateConfigWarpDetour(t *testing.T) {
@@ -152,22 +206,7 @@ func TestGenerateConfigWarpDetour(t *testing.T) {
 		t.Fatalf("GenerateConfig error: %v", err)
 	}
 
-	tmpFile := filepath.Join(os.TempDir(), "test_warp_detour_check.json")
-	if err := os.WriteFile(tmpFile, cfgBytes, 0644); err != nil {
-		t.Fatalf("Failed to write tmp file: %v", err)
-	}
-	defer os.Remove(tmpFile)
-
-	appData := os.Getenv("APPDATA")
-	sbPath := filepath.Join(appData, "VPN", "core", "sing-box.exe")
-	if _, err := os.Stat(sbPath); err != nil {
-		t.Skip("sing-box.exe not found at APPDATA/VPN/core")
-	}
-
-	out, err := exec.Command(sbPath, "check", "-c", tmpFile).CombinedOutput()
-	if err != nil {
-		t.Fatalf("sing-box check failed: %v\nOutput: %s\nConfig:\n%s", err, string(out), string(cfgBytes))
-	}
+	runSingBoxCheck(t, "test_warp_detour_check", cfgBytes)
 }
 
 func TestGenerateConfigDirectDNSLocal(t *testing.T) {
@@ -199,22 +238,7 @@ func TestGenerateConfigDirectDNSLocal(t *testing.T) {
 		t.Fatalf("GenerateConfig error: %v", err)
 	}
 
-	tmpFile := filepath.Join(os.TempDir(), "test_direct_dns_local_check.json")
-	if err := os.WriteFile(tmpFile, cfgBytes, 0644); err != nil {
-		t.Fatalf("Failed to write tmp file: %v", err)
-	}
-	defer os.Remove(tmpFile)
-
-	appData := os.Getenv("APPDATA")
-	sbPath := filepath.Join(appData, "VPN", "core", "sing-box.exe")
-	if _, err := os.Stat(sbPath); err != nil {
-		t.Skip("sing-box.exe not found at APPDATA/VPN/core")
-	}
-
-	out, err := exec.Command(sbPath, "check", "-c", tmpFile).CombinedOutput()
-	if err != nil {
-		t.Fatalf("sing-box check failed with DirectDNS=local: %v\nOutput: %s\nConfig:\n%s", err, string(out), string(cfgBytes))
-	}
+	runSingBoxCheck(t, "test_direct_dns_local_check", cfgBytes)
 }
 
 func TestGenerateConfigExtraProtocols(t *testing.T) {
@@ -263,27 +287,13 @@ func TestGenerateConfigExtraProtocols(t *testing.T) {
 		},
 	}
 
-	appData := os.Getenv("APPDATA")
-	sbPath := filepath.Join(appData, "VPN", "core", "sing-box.exe")
-	_, sbErr := os.Stat(sbPath)
-
 	for _, n := range nodes {
 		nodeCopy := n
 		cfgBytes, err := b.GenerateConfig("global", nil, &nodeCopy, settings)
 		if err != nil {
 			t.Fatalf("GenerateConfig error for %s: %v", n.ID, err)
 		}
-		if sbErr == nil {
-			tmpFile := filepath.Join(os.TempDir(), "test_"+n.ID+".json")
-			if err := os.WriteFile(tmpFile, cfgBytes, 0644); err != nil {
-				t.Fatalf("Failed to write tmp file: %v", err)
-			}
-			out, err := exec.Command(sbPath, "check", "-c", tmpFile).CombinedOutput()
-			os.Remove(tmpFile)
-			if err != nil {
-				t.Fatalf("sing-box check failed for %s: %v\nOutput: %s\nConfig:\n%s", n.ID, err, string(out), string(cfgBytes))
-			}
-		}
+		runSingBoxCheck(t, "test_"+n.ID, cfgBytes)
 	}
 }
 
@@ -424,17 +434,7 @@ func TestCustomListDomainMatchersSingboxCheck(t *testing.T) {
 		t.Fatalf("expected domain_regex=%v domain=%v domain_keyword=%v", foundRegex, foundExact, foundKeyword)
 	}
 
-	sbPath := filepath.Join(os.Getenv("APPDATA"), "VPN", "core", "sing-box.exe")
-	if _, err := os.Stat(sbPath); err == nil {
-		tmpFile := filepath.Join(os.TempDir(), "test_matchers_check.json")
-		if err := os.WriteFile(tmpFile, cfgBytes, 0644); err != nil {
-			t.Fatal(err)
-		}
-		defer os.Remove(tmpFile)
-		if out, err := exec.Command(sbPath, "check", "-c", tmpFile).CombinedOutput(); err != nil {
-			t.Fatalf("sing-box check failed: %v\nOutput: %s\nConfig:\n%s", err, string(out), string(cfgBytes))
-		}
-	}
+	runSingBoxCheck(t, "test_matchers_check", cfgBytes)
 }
 
 func TestQUICBlockedOnlyForProxiedTraffic(t *testing.T) {
@@ -524,15 +524,206 @@ func TestGenerateConfigBlockIPv6AndInternalProbe(t *testing.T) {
 		t.Fatalf("expected ipv6Reject=%v probeRoute=%v", hasIPv6Reject, hasProbeRoute)
 	}
 
-	sbPath := filepath.Join(os.Getenv("APPDATA"), "VPN", "core", "sing-box.exe")
-	if _, err := os.Stat(sbPath); err == nil {
-		tmpFile := filepath.Join(os.TempDir(), "test_block_ipv6_probe.json")
-		if err := os.WriteFile(tmpFile, cfgBytes, 0644); err != nil {
+	runSingBoxCheck(t, "test_block_ipv6_probe", cfgBytes)
+}
+
+func TestGenerateConfigTUIC(t *testing.T) {
+	b := NewConfigBuilder()
+	settings := models.Settings{SplitMode: "global", BypassLAN: true, MTU: 1400}
+
+	links := []struct {
+		name   string
+		raw    string
+		wantCC string
+	}{
+		{
+			name:   "tuic_full",
+			raw:    "tuic://00000000-0000-0000-0000-000000000000:secretpass@1.1.1.1:8443?sni=example.com&alpn=h3&congestion_control=cubic&allow_insecure=1#NL%20TUIC",
+			wantCC: "cubic",
+		},
+		{
+			name:   "tuic_minimal_and_bad_cc",
+			raw:    "tuic://00000000-0000-0000-0000-000000000000@1.1.1.1:443?sni=example.com&congestion_control=bogus#Minimal",
+			wantCC: "bbr",
+		},
+	}
+
+	for _, tc := range links {
+		node := subs.ParseNodeLink(tc.raw)
+		if node == nil {
+			t.Fatalf("%s: ParseNodeLink returned nil", tc.name)
+		}
+		if node.Protocol != "tuic" || node.ProtocolLabel != "TUIC" {
+			t.Fatalf("%s: unexpected protocol=%q label=%q", tc.name, node.Protocol, node.ProtocolLabel)
+		}
+		cfgBytes, err := b.GenerateConfig("global", nil, node, settings)
+		if err != nil {
+			t.Fatalf("%s: GenerateConfig error: %v", tc.name, err)
+		}
+		var cfg struct {
+			Outbounds []map[string]interface{} `json:"outbounds"`
+		}
+		if err := json.Unmarshal(cfgBytes, &cfg); err != nil {
 			t.Fatal(err)
 		}
-		defer os.Remove(tmpFile)
-		if out, err := exec.Command(sbPath, "check", "-c", tmpFile).CombinedOutput(); err != nil {
-			t.Fatalf("sing-box check failed: %v\nOutput: %s\nConfig:\n%s", err, string(out), string(cfgBytes))
+		if len(cfg.Outbounds) == 0 || cfg.Outbounds[0]["type"] != "tuic" || cfg.Outbounds[0]["congestion_control"] != tc.wantCC {
+			t.Fatalf("%s: unexpected outbound: %+v", tc.name, cfg.Outbounds[0])
+		}
+		runSingBoxCheck(t, tc.name, cfgBytes)
+	}
+}
+
+func TestGenerateConfigWireGuardPSK(t *testing.T) {
+	b := NewConfigBuilder()
+	validPSK := "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY="
+	conf := `[Interface]
+PrivateKey = YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=
+Address = 10.7.0.2/32
+
+[Peer]
+PublicKey = bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=
+PresharedKey = ` + validPSK + `
+Endpoint = 1.1.1.1:51820
+AllowedIPs = 0.0.0.0/0, ::/0
+`
+	node, err := warp.ParseWireguardConf(conf, "mywg.conf")
+	if err != nil {
+		t.Fatalf("ParseWireguardConf error: %v", err)
+	}
+	if node.PresharedKey != validPSK {
+		t.Fatalf("expected PresharedKey=%q, got %q", validPSK, node.PresharedKey)
+	}
+
+	cfgBytes, err := b.GenerateConfig("global", nil, node, models.Settings{SplitMode: "global", MTU: 1280})
+	if err != nil {
+		t.Fatalf("GenerateConfig error: %v", err)
+	}
+	var cfg struct {
+		Endpoints []struct {
+			Peers []map[string]interface{} `json:"peers"`
+		} `json:"endpoints"`
+	}
+	if err := json.Unmarshal(cfgBytes, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Endpoints) != 1 || len(cfg.Endpoints[0].Peers) != 1 || cfg.Endpoints[0].Peers[0]["pre_shared_key"] != validPSK {
+		t.Fatalf("pre_shared_key missing in endpoint config: %s", string(cfgBytes))
+	}
+	runSingBoxCheck(t, "test_wg_psk_valid", cfgBytes)
+
+	// Invalid PSK must be safely ignored rather than breaking sing-box startup
+	node.PresharedKey = "not-a-valid-32-byte-key"
+	cfgInvalid, err := b.GenerateConfig("global", nil, node, models.Settings{SplitMode: "global", MTU: 1280})
+	if err != nil {
+		t.Fatalf("GenerateConfig (invalid PSK) error: %v", err)
+	}
+	runSingBoxCheck(t, "test_wg_psk_invalid_omitted", cfgInvalid)
+}
+
+func TestWhitelistSplitProcessAndDNS(t *testing.T) {
+	b := NewConfigBuilder()
+	node := &models.Node{Protocol: "vless", Server: "1.1.1.1", Port: 443, UUID: "00000000-0000-0000-0000-000000000000"}
+	rules := []models.AppRule{
+		{Name: "chrome.exe", Enabled: true},
+		{Name: "custom.exe", Path: `C:\Apps\custom.exe`, Enabled: true, IsCustom: true},
+	}
+	cfgBytes, err := b.GenerateConfig("whitelist", rules, node, models.Settings{SplitMode: "whitelist", BypassRU: true, MTU: 1400})
+	if err != nil {
+		t.Fatalf("GenerateConfig error: %v", err)
+	}
+	var cfg struct {
+		DNS struct {
+			Final string `json:"final"`
+		} `json:"dns"`
+		Route struct {
+			Rules []map[string]interface{} `json:"rules"`
+		} `json:"route"`
+	}
+	if err := json.Unmarshal(cfgBytes, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DNS.Final != "remote-dns" {
+		t.Fatalf("whitelist dns.final must remain remote-dns (Windows svchost DNS Client), got %q", cfg.DNS.Final)
+	}
+	for _, r := range cfg.Route.Rules {
+		if r["process_name"] != nil && r["process_path"] != nil {
+			t.Fatalf("process_name and process_path must NOT be ANDed in one rule: %+v", r)
 		}
 	}
+	runSingBoxCheck(t, "test_whitelist_split_dns", cfgBytes)
+}
+
+func TestCustomListBlockAndPriority(t *testing.T) {
+	b := NewConfigBuilder()
+	node := &models.Node{Protocol: "vless", Server: "1.1.1.1", Port: 443, UUID: "00000000-0000-0000-0000-000000000000"}
+	settings := models.Settings{
+		SplitMode: "whitelist",
+		BypassRU:  true,
+		MTU:       1400,
+		CustomLists: []models.CustomList{
+			{ID: "blk", Name: "Blocked", Action: "block", Enabled: true, Domains: []string{"blocked.example.com"}, IPs: []string{"203.0.113.5"}},
+			{ID: "prx", Name: "ForceRUProxy", Action: "proxy", Enabled: true, Domains: []string{"rutracker.ru"}},
+		},
+	}
+	cfgBytes, err := b.GenerateConfig("whitelist", nil, node, settings)
+	if err != nil {
+		t.Fatalf("GenerateConfig error: %v", err)
+	}
+	var cfg struct {
+		DNS struct {
+			Rules []map[string]interface{} `json:"rules"`
+		} `json:"dns"`
+		Route struct {
+			Rules []map[string]interface{} `json:"rules"`
+		} `json:"route"`
+	}
+	if err := json.Unmarshal(cfgBytes, &cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	idxCustomProxy, idxBypassRU := -1, -1
+	hasRouteRejectDomain, hasRouteRejectIP, hasDNSRejectDomain := false, false, false
+	for i, r := range cfg.Route.Rules {
+		if ds, ok := r["domain_suffix"].([]interface{}); ok {
+			for _, d := range ds {
+				switch d {
+				case "blocked.example.com":
+					if r["action"] == "reject" {
+						hasRouteRejectDomain = true
+					}
+				case "rutracker.ru":
+					if r["outbound"] == "proxy-out" && idxCustomProxy == -1 {
+						idxCustomProxy = i
+					}
+				case ".ru":
+					if r["outbound"] == "direct" && idxBypassRU == -1 {
+						idxBypassRU = i
+					}
+				}
+			}
+		}
+		if ips, ok := r["ip_cidr"].([]interface{}); ok && r["action"] == "reject" {
+			for _, ip := range ips {
+				if ip == "203.0.113.5/32" {
+					hasRouteRejectIP = true
+				}
+			}
+		}
+	}
+	for _, r := range cfg.DNS.Rules {
+		if ds, ok := r["domain_suffix"].([]interface{}); ok && r["action"] == "reject" {
+			for _, d := range ds {
+				if d == "blocked.example.com" {
+					hasDNSRejectDomain = true
+				}
+			}
+		}
+	}
+	if !hasRouteRejectDomain || !hasRouteRejectIP || !hasDNSRejectDomain {
+		t.Fatalf("expected reject rules: routeDomain=%v routeIP=%v dnsDomain=%v", hasRouteRejectDomain, hasRouteRejectIP, hasDNSRejectDomain)
+	}
+	if idxCustomProxy == -1 || idxBypassRU == -1 || idxCustomProxy >= idxBypassRU {
+		t.Fatalf("expected CustomList proxy (%d) before BypassRU (%d)", idxCustomProxy, idxBypassRU)
+	}
+	runSingBoxCheck(t, "test_custom_list_block_priority", cfgBytes)
 }

@@ -28,6 +28,7 @@ func ParseWireguardConf(content string, fileName string) (*models.Node, error) {
 
 	// Peer parameters
 	var peerPublicKey string
+	var presharedKey string
 	var endpoint string
 	var allowedIPs []string
 	var reserved []int
@@ -180,6 +181,10 @@ func ParseWireguardConf(content string, fileName string) (*models.Node, error) {
 				if peerPublicKey == "" {
 					peerPublicKey = val
 				}
+			case "presharedkey", "pre_shared_key":
+				if presharedKey == "" {
+					presharedKey = val
+				}
 			case "endpoint":
 				if endpoint == "" {
 					endpoint = val
@@ -312,6 +317,7 @@ func ParseWireguardConf(content string, fileName string) (*models.Node, error) {
 		Port:             serverPort,
 		PrivateKey:       privateKey,
 		PeerPublicKey:    peerPublicKey,
+		PresharedKey:     presharedKey,
 		LocalAddress:     localAddrStr,
 		SubscriptionName: "Custom WARP / WireGuard",
 		Ping:             0,

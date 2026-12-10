@@ -169,6 +169,9 @@ func (b *ConfigBuilder) GenerateConfig(
 		if len(node.Reserved) >= 3 {
 			peerObj["reserved"] = node.Reserved
 		}
+		if psk := strings.TrimSpace(node.PresharedKey); isValidWGKey(psk) {
+			peerObj["pre_shared_key"] = psk
+		}
 
 		endpointObj := map[string]interface{}{
 			"type":        "wireguard",
@@ -385,6 +388,22 @@ func (b *ConfigBuilder) GenerateConfig(
 					"password": node.ObfsPassword,
 				}
 			}
+			proxyOut["tls"] = buildTLSMap(node, serverSNI, true)
+		} else if nodeType == "tuic" {
+			proxyOut["type"] = "tuic"
+			if node.UUID != "" {
+				proxyOut["uuid"] = node.UUID
+			}
+			if node.Password != "" {
+				proxyOut["password"] = node.Password
+			}
+			cc := strings.ToLower(strings.TrimSpace(node.Mode))
+			switch cc {
+			case "bbr", "cubic", "new_reno":
+			default:
+				cc = "bbr"
+			}
+			proxyOut["congestion_control"] = cc
 			proxyOut["tls"] = buildTLSMap(node, serverSNI, true)
 		}
 	}
@@ -671,6 +690,14 @@ func (b *ConfigBuilder) GenerateConfig(
 		}
 		if domains := cl.AllDomains(); len(domains) > 0 {
 			act := strings.ToLower(strings.TrimSpace(cl.Action))
+			if act == "block" || act == "reject" {
+				if rule := buildDomainDNSRule(domains, ""); rule != nil {
+					delete(rule, "server")
+					rule["action"] = "reject"
+					dnsRules = append(dnsRules, rule)
+				}
+				continue
+			}
 			srv := "remote-dns"
 			if act == "direct" {
 				srv = "direct-dns"

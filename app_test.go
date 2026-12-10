@@ -3,9 +3,15 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"vibe-go/pkg/models"
+	"vibe-go/pkg/singbox"
+	"vibe-go/pkg/storage"
 )
 
 func TestParseListLines(t *testing.T) {
@@ -76,5 +82,60 @@ func TestFindNodeByIDReconcilesHashChange(t *testing.T) {
 	matched := findNodeByID(nodes, "vless_panel05.example.com_46787_8ed43c09")
 	if matched == nil || matched.ID != "vless_panel05.example.com_46787_627a937c" {
 		t.Fatalf("expected hash-changed node to match by proto+host+port prefix, got %+v", matched)
+	}
+}
+
+func TestUnpackEmbeddedCoreGzipAndFastPath(t *testing.T) {
+	tmpDir := t.TempDir()
+	a := &App{
+		storage:    storage.NewStorageWithDir(tmpDir),
+		controller: singbox.NewController(),
+		coreReady:  make(chan struct{}),
+	}
+	a.unpackEmbeddedCore()
+
+	coreExe := filepath.Join(tmpDir, "core", "sing-box.exe")
+	wintunDll := filepath.Join(tmpDir, "core", "wintun.dll")
+	verFile := filepath.Join(tmpDir, "core", ".core_version")
+
+	st1, err := os.Stat(coreExe)
+	if err != nil || st1.Size() < 10*1024*1024 {
+		t.Fatalf("sing-box.exe unpack failed: err=%v info=%v", err, st1)
+	}
+	if stDll, err := os.Stat(wintunDll); err != nil || stDll.Size() == 0 {
+		t.Fatalf("wintun.dll unpack failed: err=%v", err)
+	}
+	verBytes, err := os.ReadFile(verFile)
+	if err != nil || strings.TrimSpace(string(verBytes)) != AppVersion {
+		t.Fatalf("unexpected .core_version=%q err=%v", string(verBytes), err)
+	}
+
+	out, err := exec.Command(coreExe, "version").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "sing-box version") {
+		t.Fatalf("unpacked sing-box.exe failed version check: err=%v out=%s", err, string(out))
+	}
+
+	// Second call must hit O(1) ISIZE fast path and keep file untouched
+	modBefore := st1.ModTime()
+	a.coreReady = make(chan struct{})
+	a.unpackEmbeddedCore()
+	st2, err := os.Stat(coreExe)
+	if err != nil || !st2.ModTime().Equal(modBefore) {
+		t.Fatalf("expected fast-path no rewrite, modBefore=%v modAfter=%v err=%v", modBefore, st2.ModTime(), err)
+	}
+}
+
+func TestGetBootstrapData(t *testing.T) {
+	tmpDir := t.TempDir()
+	st := storage.NewStorageWithDir(tmpDir)
+	_ = st.SaveNodes([]models.Node{{ID: "n1", Name: "DE Node", Protocol: "vless", Server: "1.1.1.1", Port: 443, Ping: 42}})
+	a := &App{
+		storage:      st,
+		controller:   singbox.NewController(),
+		activeNodeID: "n1",
+	}
+	boot := a.GetBootstrapData()
+	if boot.AppVersion != AppVersion || boot.ActiveNodeID != "n1" || len(boot.Nodes) != 1 || boot.TrafficStats.Ping != 42 {
+		t.Fatalf("unexpected BootstrapData: %+v", boot)
 	}
 }

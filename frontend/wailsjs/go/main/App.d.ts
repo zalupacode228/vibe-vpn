@@ -13,7 +13,7 @@ export function AddPresetList(arg1:string):Promise<models.CustomList>;
 
 export function AddSubscription(arg1:string,arg2:string):Promise<Array<models.Node>>;
 
-export function CheckPublicIP():Promise<{[key: string]: any}>;
+export function CheckPublicIP():Promise<Record<string, any>>;
 
 export function CheckUpdate():Promise<models.UpdateInfo>;
 
@@ -42,6 +42,8 @@ export function GetActiveNodeID():Promise<string>;
 export function GetAppRules():Promise<Array<models.AppRule>>;
 
 export function GetAppVersion():Promise<string>;
+
+export function GetBootstrapData():Promise<models.BootstrapData>;
 
 export function GetConnections():Promise<Array<models.ConnectionGroup>>;
 
