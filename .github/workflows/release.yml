@@ -67,13 +67,15 @@ jobs:
       - name: Prepare Binary and Notes
         shell: pwsh
         run: |
+          [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
           $tag = "${{ github.ref_name }}"
           Copy-Item "build/bin/VPN.exe" -Destination "VibeVPN-${tag}-Windows-x64.exe"
-          $msg = git tag -l --format='%(contents)' $tag
-          if (-not $msg -or $msg.Trim() -eq "") {
-            $msg = git log -1 --pretty=%B
+          $msg = ((git -c i18n.logOutputEncoding=utf-8 tag -l --format='%(contents)' $tag) -join "`n").Trim()
+          if ([string]::IsNullOrWhiteSpace($msg)) {
+            $msg = ((git -c i18n.logOutputEncoding=utf-8 log -1 --pretty=%B) -join "`n").Trim()
           }
-          [System.IO.File]::WriteAllText("$PWD/release_notes.md", $msg.Trim(), (New-Object System.Text.UTF8Encoding($false)))
+          [System.IO.File]::WriteAllText("$PWD/release_notes.md", $msg, [System.Text.UTF8Encoding]::new($false))
+          Get-Content "$PWD/release_notes.md" -Raw
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
