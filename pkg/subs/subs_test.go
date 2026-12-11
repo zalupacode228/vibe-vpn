@@ -1,6 +1,9 @@
 package subs
 
 import (
+	"encoding/base64"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -57,5 +60,52 @@ func TestParseTrojanVMessSS(t *testing.T) {
 	n2 := ParseNodeLink("vless://00000000-0000-0000-0000-000000000000@1.1.1.1:443?security=reality#Name2")
 	if n1 == nil || n2 == nil || n1.ID != n2.ID {
 		t.Fatalf("Expected stable ID across rename, got %v vs %v", n1, n2)
+	}
+
+	// Uppercase / mixed-case schemes
+	vmUpper := ParseNodeLink("VMESS://eyJwcyI6IlVwcGVyIiwiYWRkIjoidm0uZXhhbXBsZS5jb20iLCJwb3J0IjoiNDQzIiwiaWQiOiIxMTExMTExMS0xMTExLTExMTEtMTExMS0xMTExMTExMTExMTEifQ==")
+	if vmUpper == nil || vmUpper.Server != "vm.example.com" {
+		t.Fatalf("Expected uppercase VMESS:// to parse, got %+v", vmUpper)
+	}
+	// Legacy ss:// mixed-case with trailing query
+	legacyPayload := base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:pass123@ss2.example.com:8388"))
+	ssMixed := ParseNodeLink("Ss://" + legacyPayload + "?plugin=obfs#MixedSS")
+	if ssMixed == nil || ssMixed.Server != "ss2.example.com" || ssMixed.Port != 8388 || ssMixed.Password != "pass123" {
+		t.Fatalf("Expected mixed-case legacy Ss:// to parse, got %+v", ssMixed)
+	}
+}
+
+func TestFetchAndParseBOMAndDedup(t *testing.T) {
+	line1 := "vless://00000000-0000-0000-0000-000000000000@1.1.1.1:443?security=reality#NodeA"
+	line2 := "vless://00000000-0000-0000-0000-000000000000@1.1.1.1:443?security=reality#NodeADup"
+	line3 := "trojan://secret@tr.example.com:443#NodeB"
+
+	// Base64 subscription prefixed with UTF-8 BOM
+	b64Body := "\uFEFF" + base64.StdEncoding.EncodeToString([]byte(line1+"\n"+line2+"\n"+line3))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(b64Body))
+	}))
+	defer srv.Close()
+
+	res, err := FetchAndParse(srv.URL, "sub1", "TestSub", "", "")
+	if err != nil {
+		t.Fatalf("FetchAndParse BOM base64 failed: %v", err)
+	}
+	if len(res.Nodes) != 2 {
+		t.Fatalf("Expected 2 deduplicated nodes, got %d: %+v", len(res.Nodes), res.Nodes)
+	}
+
+	// Plaintext subscription prefixed with UTF-8 BOM
+	srvPlain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("\uFEFF" + line1 + "\n" + line3))
+	}))
+	defer srvPlain.Close()
+
+	resPlain, err := FetchAndParse(srvPlain.URL, "sub2", "PlainSub", "", "")
+	if err != nil {
+		t.Fatalf("FetchAndParse BOM plaintext failed: %v", err)
+	}
+	if len(resPlain.Nodes) != 2 {
+		t.Fatalf("Expected 2 nodes from BOM plaintext, got %d: %+v", len(resPlain.Nodes), resPlain.Nodes)
 	}
 }

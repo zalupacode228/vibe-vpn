@@ -435,6 +435,10 @@ func wndProc(hWnd uintptr, msg uint32, wParam uintptr, lParam uintptr) uintptr {
 			procAppendMenuW.Call(hMenu, MF_STRING, ID_SHOW, uintptr(unsafe.Pointer(showStr)))
 			procAppendMenuW.Call(hMenu, MF_SEPARATOR, 0, 0)
 			procAppendMenuW.Call(hMenu, MF_STRING, ID_EXIT, uintptr(unsafe.Pointer(exitStr)))
+			runtime.KeepAlive(statusStr)
+			runtime.KeepAlive(toggleStr)
+			runtime.KeepAlive(showStr)
+			runtime.KeepAlive(exitStr)
 
 			procSetForeground.Call(hWnd)
 			procTrackPopupMenu.Call(hMenu, TPM_RIGHTBUTTON, uintptr(pt.X), uintptr(pt.Y), 0, hWnd, 0)

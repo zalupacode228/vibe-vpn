@@ -111,6 +111,7 @@ func extractIcon(exePath string) string {
 	if err != nil {
 		return ""
 	}
+	defer runtime.KeepAlive(p)
 
 	var hLarge, hSmall uintptr
 	ret, _, _ := procExtractIconExW.Call(
@@ -120,7 +121,6 @@ func extractIcon(exePath string) string {
 		uintptr(unsafe.Pointer(&hSmall)),
 		1,
 	)
-	runtime.KeepAlive(p)
 
 	hIcon := hLarge
 	if hIcon == 0 {
