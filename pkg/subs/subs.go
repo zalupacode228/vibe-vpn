@@ -107,23 +107,28 @@ func FetchAndParse(subURL string, subID string, subName string, userAgent string
 		return nil, err
 	}
 
-	content := string(bodyBytes)
+	content := strings.TrimPrefix(string(bodyBytes), "\uFEFF")
 	// Try base64 decode
 	trimmed := strings.TrimSpace(content)
 	if decoded, err := decodeBase64Any(trimmed); err == nil {
-		content = string(decoded)
+		content = strings.TrimPrefix(string(decoded), "\uFEFF")
 	}
 
 	lines := strings.Split(content, "\n")
 	var nodes []models.Node
+	seen := make(map[string]struct{})
 
 	for _, line := range lines {
-		line = strings.TrimSpace(line)
+		line = strings.TrimSpace(strings.TrimPrefix(line, "\uFEFF"))
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		node := ParseNodeLink(line)
 		if node != nil {
+			if _, dup := seen[node.ID]; dup {
+				continue
+			}
+			seen[node.ID] = struct{}{}
 			node.SubscriptionID = subID
 			node.SubscriptionName = subName
 			nodes = append(nodes, *node)
@@ -155,7 +160,10 @@ func decodeBase64Any(s string) ([]byte, error) {
 }
 
 func parseVMessLink(raw string) *models.Node {
-	encoded := strings.TrimPrefix(raw, "vmess://")
+	encoded := raw
+	if len(encoded) >= len("vmess://") && strings.EqualFold(encoded[:len("vmess://")], "vmess://") {
+		encoded = encoded[len("vmess://"):]
+	}
 	if idx := strings.Index(encoded, "#"); idx != -1 {
 		encoded = encoded[:idx]
 	}
@@ -383,8 +391,13 @@ func ParseNodeLink(raw string) *models.Node {
 			}
 		} else {
 			// Legacy format: ss://BASE64(method:password@host:port)#name (base64 may contain '/')
-			b64Part := strings.TrimPrefix(rawWithoutFrag, "ss://")
-			b64Part = strings.TrimPrefix(b64Part, "SS://")
+			b64Part := rawWithoutFrag
+			if len(b64Part) >= 5 && strings.EqualFold(b64Part[:5], "ss://") {
+				b64Part = b64Part[5:]
+			}
+			if qIdx := strings.Index(b64Part, "?"); qIdx != -1 {
+				b64Part = b64Part[:qIdx]
+			}
 			decoded, err := decodeBase64Any(b64Part)
 			if err != nil {
 				return nil

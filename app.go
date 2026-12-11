@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	goruntime "runtime"
 	"strings"
@@ -36,7 +37,7 @@ import (
 	"vibe-go/pkg/warp"
 )
 
-const AppVersion = "v1.2.3"
+const AppVersion = "v1.2.4"
 
 //go:embed assets/core/sing-box.exe.gz assets/core/wintun.dll
 var embeddedCore embed.FS
@@ -52,9 +53,11 @@ type App struct {
 	coreReady    chan struct{}
 	activeNodeID string
 	mu           sync.RWMutex
+	lastFullPing time.Time
 	vpnMu        sync.Mutex
 	reloadMu     sync.Mutex
 	reloadTimer  *time.Timer
+	reloadGen    uint64
 }
 
 func (a *App) getTray() *tray.Tray {
@@ -335,15 +338,11 @@ func (a *App) domReady(ctx context.Context) {
 }
 
 func (a *App) shutdown(ctx context.Context) {
-	a.reloadMu.Lock()
-	if a.reloadTimer != nil {
-		a.reloadTimer.Stop()
-		a.reloadTimer = nil
-	}
-	a.reloadMu.Unlock()
+	a.cancelConfigReload()
 
 	a.vpnMu.Lock()
 	defer a.vpnMu.Unlock()
+	a.cancelConfigReload()
 
 	a.closeTray()
 	if a.controller != nil {
@@ -484,7 +483,9 @@ func (a *App) SaveSettings(settings models.Settings) error {
 
 	oldSettings := a.storage.LoadSettings()
 	if oldSettings.AutoStart != settings.AutoStart {
-		_ = autostart.Sync(settings.AutoStart)
+		if err := autostart.Sync(settings.AutoStart); err != nil {
+			return err
+		}
 	}
 
 	err := a.storage.SaveSettings(settings)
@@ -702,10 +703,11 @@ func (a *App) DeleteNode(id string) error {
 
 	err := a.storage.SaveNodes(updated)
 	if len(updated) == 0 && a.controller.IsRunning() {
-		_ = a.controller.Stop()
-		a.updateTrayStatus()
+		_, _, _ = a.ToggleVPN(false)
 	} else if wasActive && len(updated) > 0 && a.controller.IsRunning() {
 		a.scheduleConfigReload()
+	} else if wasActive {
+		a.updateTrayStatus()
 	}
 	return err
 }
@@ -722,6 +724,9 @@ func (a *App) PingAllNodes() map[string]int {
 		}
 	}
 	_ = a.storage.SaveNodes(fresh)
+	a.mu.Lock()
+	a.lastFullPing = time.Now()
+	a.mu.Unlock()
 	return res
 }
 
@@ -794,35 +799,62 @@ func (a *App) AddSubscription(name string, url string) ([]models.Node, error) {
 	return fetchRes.Nodes, nil
 }
 
+func nodesConfigEqual(a, b models.Node) bool {
+	a.Ping = 0
+	b.Ping = 0
+	a.Name = ""
+	b.Name = ""
+	a.Country = ""
+	b.Country = ""
+	a.SubscriptionName = ""
+	b.SubscriptionName = ""
+	return reflect.DeepEqual(a, b)
+}
+
 func (a *App) RefreshSubscription(id string) ([]models.Node, error) {
 	subsList := a.storage.LoadSubscriptions()
-	var targetSub *models.Subscription
-	targetIdx := -1
+	var targetURL, targetID, targetName string
+	foundSub := false
 	for i := range subsList {
 		if subsList[i].ID == id {
-			targetSub = &subsList[i]
-			targetIdx = i
+			targetURL = subsList[i].URL
+			targetID = subsList[i].ID
+			targetName = subsList[i].Name
+			foundSub = true
 			break
 		}
 	}
-	if targetSub == nil {
+	if !foundSub {
 		return nil, fmt.Errorf("подписка не найдена")
 	}
 
 	settings := a.storage.LoadSettings()
-	fetchRes, err := subs.FetchAndParse(targetSub.URL, targetSub.ID, targetSub.Name, settings.UserAgent, settings.HWID)
+	fetchRes, err := subs.FetchAndParse(targetURL, targetID, targetName, settings.UserAgent, settings.HWID)
 	if err != nil {
 		return nil, err
 	}
 
-	subsList[targetIdx].UpdatedAt = time.Now().Format("02.01 15:04")
-	subsList[targetIdx].Count = len(fetchRes.Nodes)
-	subsList[targetIdx].Upload = fetchRes.Upload
-	subsList[targetIdx].Download = fetchRes.Download
-	subsList[targetIdx].Total = fetchRes.Total
-	subsList[targetIdx].Expire = fetchRes.Expire
-	subsList[targetIdx].HasUserInfo = fetchRes.HasUserInfo
-	_ = a.storage.SaveSubscriptions(subsList)
+	// Reload fresh subscriptions after network I/O so concurrent adds/deletes are preserved
+	freshSubs := a.storage.LoadSubscriptions()
+	targetIdx := -1
+	for i := range freshSubs {
+		if freshSubs[i].ID == id {
+			targetIdx = i
+			break
+		}
+	}
+	if targetIdx == -1 {
+		return nil, fmt.Errorf("подписка была удалена")
+	}
+
+	freshSubs[targetIdx].UpdatedAt = time.Now().Format("02.01 15:04")
+	freshSubs[targetIdx].Count = len(fetchRes.Nodes)
+	freshSubs[targetIdx].Upload = fetchRes.Upload
+	freshSubs[targetIdx].Download = fetchRes.Download
+	freshSubs[targetIdx].Total = fetchRes.Total
+	freshSubs[targetIdx].Expire = fetchRes.Expire
+	freshSubs[targetIdx].HasUserInfo = fetchRes.HasUserInfo
+	_ = a.storage.SaveSubscriptions(freshSubs)
 
 	// Replace nodes for this sub while preserving measured pings
 	allNodes := a.storage.LoadNodes()
@@ -843,10 +875,14 @@ func (a *App) RefreshSubscription(id string) ([]models.Node, error) {
 	}
 
 	// Remember previous active node metadata before replacing subscription nodes
-	a.mu.Lock()
+	a.mu.RLock()
 	curID := a.activeNodeID
-	a.mu.Unlock()
-	prevActive := findNodeByID(allNodes, curID)
+	a.mu.RUnlock()
+	var prevActiveCopy *models.Node
+	if prev := findNodeByID(allNodes, curID); prev != nil {
+		c := *prev
+		prevActiveCopy = &c
+	}
 
 	var preserved []models.Node
 	for _, n := range allNodes {
@@ -863,9 +899,9 @@ func (a *App) RefreshSubscription(id string) ([]models.Node, error) {
 	var newActiveID string
 	if matched := findNodeByID(preserved, curID); matched != nil {
 		newActiveID = matched.ID
-	} else if prevActive != nil && prevActive.SubscriptionID == id {
+	} else if prevActiveCopy != nil && prevActiveCopy.SubscriptionID == id {
 		for i := range fetchRes.Nodes {
-			if strings.EqualFold(strings.TrimSpace(fetchRes.Nodes[i].Name), strings.TrimSpace(prevActive.Name)) {
+			if strings.EqualFold(strings.TrimSpace(fetchRes.Nodes[i].Name), strings.TrimSpace(prevActiveCopy.Name)) {
 				newActiveID = fetchRes.Nodes[i].ID
 				break
 			}
@@ -886,6 +922,22 @@ func (a *App) RefreshSubscription(id string) ([]models.Node, error) {
 		s := a.storage.LoadSettings()
 		s.ActiveNodeID = newActiveID
 		_ = a.storage.SaveSettings(s)
+	}
+
+	effectiveID := curID
+	if idChanged {
+		effectiveID = newActiveID
+	}
+	if prevActiveCopy != nil && prevActiveCopy.SubscriptionID == id {
+		newActive := findNodeByID(preserved, effectiveID)
+		activeConfigChanged := idChanged || newActive == nil || !nodesConfigEqual(*prevActiveCopy, *newActive)
+		if activeConfigChanged && a.controller != nil && a.controller.IsRunning() {
+			a.scheduleConfigReload()
+		} else if idChanged {
+			a.updateTrayStatus()
+		}
+	} else if idChanged {
+		a.updateTrayStatus()
 	}
 
 	return fetchRes.Nodes, nil
@@ -940,14 +992,13 @@ func (a *App) DeleteSubscription(id string) error {
 	}
 	a.mu.Unlock()
 
-	if len(preserved) == 0 && a.controller.IsRunning() {
-		_ = a.controller.Stop()
-		a.updateTrayStatus()
-	}
-
 	err := a.storage.SaveNodes(preserved)
-	if !foundActive && len(preserved) > 0 && a.controller.IsRunning() {
+	if len(preserved) == 0 && a.controller.IsRunning() {
+		_, _, _ = a.ToggleVPN(false)
+	} else if !foundActive && len(preserved) > 0 && a.controller.IsRunning() {
 		a.scheduleConfigReload()
+	} else if !foundActive {
+		a.updateTrayStatus()
 	}
 	return err
 }
@@ -1022,9 +1073,20 @@ func (a *App) AddCustomApp(path string) (*models.AppRule, error) {
 	}
 
 	rules := a.storage.LoadRules()
-	for _, r := range rules {
-		if strings.EqualFold(r.Path, path) {
-			return &r, nil
+	for i := range rules {
+		if strings.EqualFold(rules[i].Path, path) {
+			if !rules[i].Enabled || !rules[i].IsEnabled {
+				rules[i].Enabled = true
+				rules[i].IsEnabled = true
+				if err := a.storage.SaveRules(rules); err != nil {
+					return nil, err
+				}
+				if a.controller != nil && a.controller.IsRunning() {
+					a.scheduleConfigReload()
+				}
+			}
+			existing := rules[i]
+			return &existing, nil
 		}
 	}
 	rules = append(rules, rule)
@@ -1072,15 +1134,11 @@ func (a *App) RestartAsAdmin() error {
 		return fmt.Errorf("повышение прав отменено или ошибка (код %d)", ret)
 	}
 
-	a.reloadMu.Lock()
-	if a.reloadTimer != nil {
-		a.reloadTimer.Stop()
-		a.reloadTimer = nil
-	}
-	a.reloadMu.Unlock()
+	a.cancelConfigReload()
 
 	a.closeTray()
 	a.vpnMu.Lock()
+	a.cancelConfigReload()
 	if a.controller != nil {
 		_ = a.controller.Stop()
 	}
@@ -1117,8 +1175,10 @@ func (a *App) ToggleSmartRule(key string, val bool) error {
 	case "privacy_blur":
 		s.PrivacyBlur = val
 	case "auto_start":
+		if err := autostart.Sync(val); err != nil {
+			return err
+		}
 		s.AutoStart = val
-		_ = autostart.Sync(val)
 	case "minimize_to_tray":
 		s.MinimizeToTray = val
 	case "strict_route":
@@ -1143,7 +1203,7 @@ func (a *App) ToggleSmartRule(key string, val bool) error {
 	}
 	err := a.storage.SaveSettings(s)
 	if err == nil {
-		if key == "privacy_blur" {
+		if key == "privacy_blur" || key == "warp_detour" {
 			a.updateTrayStatus()
 		}
 		if needsReload {
@@ -1520,18 +1580,41 @@ func validateListInput(name, action string) (string, error) {
 	return name, nil
 }
 
+func (a *App) cancelConfigReload() {
+	a.reloadMu.Lock()
+	a.reloadGen++
+	if a.reloadTimer != nil {
+		a.reloadTimer.Stop()
+		a.reloadTimer = nil
+	}
+	a.reloadMu.Unlock()
+}
+
 // scheduleConfigReload coalesces rapid setting/rule changes and hot-swaps sing-box under vpnMu if running.
 func (a *App) scheduleConfigReload() {
 	a.reloadMu.Lock()
-	defer a.reloadMu.Unlock()
+	a.reloadGen++
+	gen := a.reloadGen
 	if a.reloadTimer != nil {
 		a.reloadTimer.Stop()
 	}
 	a.reloadTimer = time.AfterFunc(350*time.Millisecond, func() {
-		if a.controller != nil && a.controller.IsRunning() {
-			_, _, _ = a.ToggleVPN(true)
-		}
+		a.reloadIfRunning(gen)
 	})
+	a.reloadMu.Unlock()
+}
+
+func (a *App) reloadIfRunning(gen uint64) {
+	a.vpnMu.Lock()
+	defer a.vpnMu.Unlock()
+
+	a.reloadMu.Lock()
+	stale := a.reloadGen != gen
+	a.reloadMu.Unlock()
+	if stale || a.controller == nil || !a.controller.IsRunning() {
+		return
+	}
+	_, _, _ = a.toggleVPNLocked(true)
 }
 
 // UpdateCustomList replaces a list's name, action and rules. For lists with a URL,
@@ -1632,8 +1715,14 @@ func (a *App) DeleteCustomList(id string) error {
 
 // VPN Connection Control
 func (a *App) ToggleVPN(enabled bool) (bool, string, error) {
+	a.cancelConfigReload()
 	a.vpnMu.Lock()
 	defer a.vpnMu.Unlock()
+	a.cancelConfigReload()
+	return a.toggleVPNLocked(enabled)
+}
+
+func (a *App) toggleVPNLocked(enabled bool) (bool, string, error) {
 	defer a.updateTrayStatus()
 
 	if !enabled {
@@ -2162,35 +2251,39 @@ func (a *App) DownloadAndApplyUpdate(downloadURL string) error {
 	}
 
 	// Cancel pending reloads and cleanly close tray & sing-box before replacing binary
-	a.reloadMu.Lock()
-	if a.reloadTimer != nil {
-		a.reloadTimer.Stop()
-		a.reloadTimer = nil
-	}
-	a.reloadMu.Unlock()
+	a.cancelConfigReload()
 
 	a.vpnMu.Lock()
+	a.cancelConfigReload()
 	if a.controller != nil {
 		_ = a.controller.Stop()
 	}
 	a.vpnMu.Unlock()
 	a.closeTray()
+	releaseSingleInstanceMutex()
 
 	// PowerShell script to wait for this process to exit, move new exe over old exe, and start it
+	escapedTemp := strings.ReplaceAll(tempExe, "'", "''")
+	escapedCur := strings.ReplaceAll(curExe, "'", "''")
 	psScript := fmt.Sprintf(`
 Start-Sleep -Milliseconds 600
+$moved = $false
 $attempts = 0
 while ($attempts -lt 40) {
     try {
         Move-Item -LiteralPath '%s' -Destination '%s' -Force -ErrorAction Stop
+        $moved = $true
         break
     } catch {
         Start-Sleep -Milliseconds 300
         $attempts++
     }
 }
-Start-Process -FilePath '%s'
-`, strings.ReplaceAll(tempExe, "'", "''"), strings.ReplaceAll(curExe, "'", "''"), strings.ReplaceAll(curExe, "'", "''"))
+if (-not $moved) {
+    Remove-Item -LiteralPath '%s' -Force -ErrorAction SilentlyContinue
+}
+Start-Process -FilePath '%s' -ArgumentList '--restart-wait'
+`, escapedTemp, escapedCur, escapedTemp, escapedCur)
 
 	cmd := exec.Command("powershell.exe", "-WindowStyle", "Hidden", "-NoProfile", "-Command", psScript)
 	cmd.SysProcAttr = &syscall.SysProcAttr{
@@ -2198,6 +2291,7 @@ Start-Process -FilePath '%s'
 	}
 
 	if err := cmd.Start(); err != nil {
+		tryAcquireSingleInstanceMutex()
 		return fmt.Errorf("не удалось запустить процесс обновления: %w", err)
 	}
 
@@ -2216,16 +2310,17 @@ func (a *App) TestWebLatency() map[string]interface{} {
 	code := 204
 	var err error
 
+	a.mu.RLock()
+	testedNodeID := a.activeNodeID
+	a.mu.RUnlock()
+
 	if a.controller.IsRunning() {
 		settings := a.storage.LoadSettings()
 		nodes := a.storage.LoadNodes()
-		a.mu.RLock()
-		curID := a.activeNodeID
-		a.mu.RUnlock()
 
 		outboundTag := "proxy-out"
 		if settings.WarpDetour {
-			if n := findNodeByID(nodes, curID); n != nil {
+			if n := findNodeByID(nodes, testedNodeID); n != nil {
 				p := strings.ToLower(strings.TrimSpace(n.Protocol))
 				if p != "wireguard" && p != "warp" && p != "masque" && n.PrivateKey == "" {
 					outboundTag = "warp-detour"
@@ -2252,13 +2347,9 @@ func (a *App) TestWebLatency() map[string]interface{} {
 
 	ok := (code == 204 || code == 200) && latency > 0
 	if ok {
-		a.mu.RLock()
-		curID := a.activeNodeID
-		a.mu.RUnlock()
-
 		nodes := a.storage.LoadNodes()
-		target := findNodeByID(nodes, curID)
-		if target == nil && len(nodes) > 0 {
+		target := findNodeByID(nodes, testedNodeID)
+		if target == nil && testedNodeID == "" && len(nodes) > 0 {
 			target = &nodes[0]
 		}
 		if target != nil {
@@ -2270,7 +2361,10 @@ func (a *App) TestWebLatency() map[string]interface{} {
 					break
 				}
 			}
-			if targetID != curID {
+			a.mu.RLock()
+			stillSame := a.activeNodeID == testedNodeID
+			a.mu.RUnlock()
+			if stillSame && targetID != testedNodeID {
 				a.mu.Lock()
 				a.activeNodeID = targetID
 				a.mu.Unlock()
@@ -2294,7 +2388,7 @@ func (a *App) TestWebLatency() map[string]interface{} {
 func (a *App) CheckPublicIP() map[string]interface{} {
 	settings := a.storage.LoadSettings()
 	viaVPN := a.controller.IsRunning() && settings.SplitMode != "direct"
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := &http.Client{Timeout: 3500 * time.Millisecond}
 	if a.controller.IsRunning() {
 		proxyURL := &url.URL{
 			Scheme: "socks5",
@@ -2337,17 +2431,49 @@ func (a *App) CheckPublicIP() map[string]interface{} {
 		}
 	}
 
-	// Fallback to ipify
+	// Fallback #1: ipinfo.io (returns IP + country code + org)
+	if reqInfo, err := http.NewRequest("GET", "https://ipinfo.io/json", nil); err == nil {
+		reqInfo.Header.Set("User-Agent", "VibeVPN-Client")
+		reqInfo.Header.Set("Accept", "application/json")
+		if respInfo, err := client.Do(reqInfo); err == nil {
+			bodyInfo, _ := io.ReadAll(io.LimitReader(respInfo.Body, 16*1024))
+			respInfo.Body.Close()
+			if respInfo.StatusCode == http.StatusOK {
+				var info struct {
+					IP      string `json:"ip"`
+					Country string `json:"country"`
+					Org     string `json:"org"`
+				}
+				if json.Unmarshal(bodyInfo, &info) == nil && info.IP != "" {
+					return map[string]interface{}{
+						"ok":           true,
+						"ip":           info.IP,
+						"country":      "",
+						"country_code": info.Country,
+						"isp":          info.Org,
+						"via_vpn":      viaVPN,
+					}
+				}
+			}
+		}
+	}
+
+	// Fallback #2: ipify (IP only)
 	req2, err := http.NewRequest("GET", "https://api.ipify.org?format=json", nil)
 	if err != nil {
 		return map[string]interface{}{"ok": false, "error": err.Error(), "via_vpn": viaVPN}
 	}
+	req2.Header.Set("User-Agent", "VibeVPN-Client")
 	resp2, err := client.Do(req2)
 	if err != nil {
 		return map[string]interface{}{"ok": false, "error": err.Error(), "via_vpn": viaVPN}
 	}
 	body2, _ := io.ReadAll(io.LimitReader(resp2.Body, 4096))
 	resp2.Body.Close()
+
+	if resp2.StatusCode != http.StatusOK {
+		return map[string]interface{}{"ok": false, "error": fmt.Sprintf("HTTP %d", resp2.StatusCode), "via_vpn": viaVPN}
+	}
 
 	var ipify struct {
 		IP string `json:"ip"`
@@ -2373,14 +2499,20 @@ func (a *App) SelectFastestNode() (*models.Node, error) {
 	}
 
 	hasPing := false
+	hasUnpinged := false
 	for _, n := range nodes {
 		if n.Ping > 0 {
 			hasPing = true
-			break
+		} else {
+			hasUnpinged = true
 		}
 	}
 
-	if !hasPing {
+	a.mu.RLock()
+	lastPing := a.lastFullPing
+	a.mu.RUnlock()
+
+	if !hasPing || (hasUnpinged && time.Since(lastPing) > 2*time.Minute) {
 		res := a.PingAllNodes()
 		for i := range nodes {
 			if p, ok := res[nodes[i].ID]; ok {
@@ -2412,7 +2544,11 @@ func (a *App) SelectFastestNode() (*models.Node, error) {
 
 	// If VPN is currently connected, hot-switch with the new active node
 	if a.controller.IsRunning() {
-		_, _, _ = a.ToggleVPN(true)
+		if _, msg, err := a.ToggleVPN(true); err != nil {
+			return bestNode, fmt.Errorf("%s", msg)
+		}
+	} else {
+		a.updateTrayStatus()
 	}
 
 	return bestNode, nil
@@ -2432,7 +2568,14 @@ func (a *App) ToggleWarpDetour() (bool, error) {
 	}
 
 	if a.controller.IsRunning() {
-		_, _, _ = a.ToggleVPN(true)
+		if _, msg, err := a.ToggleVPN(true); err != nil {
+			settings.WarpDetour = !settings.WarpDetour
+			_ = a.storage.SaveSettings(settings)
+			a.updateTrayStatus()
+			return settings.WarpDetour, fmt.Errorf("%s", msg)
+		}
+	} else {
+		a.updateTrayStatus()
 	}
 	return settings.WarpDetour, nil
 }
@@ -2446,7 +2589,14 @@ func (a *App) ToggleKillSwitch() (bool, error) {
 	}
 
 	if a.controller.IsRunning() {
-		_, _, _ = a.ToggleVPN(true)
+		if _, msg, err := a.ToggleVPN(true); err != nil {
+			settings.KillSwitch = !settings.KillSwitch
+			_ = a.storage.SaveSettings(settings)
+			a.updateTrayStatus()
+			return settings.KillSwitch, fmt.Errorf("%s", msg)
+		}
+	} else {
+		a.updateTrayStatus()
 	}
 	return settings.KillSwitch, nil
 }
@@ -2516,9 +2666,17 @@ func (a *App) ImportProfile() (string, error) {
 	if err := json.Unmarshal(data, &profile); err != nil {
 		return "", fmt.Errorf("неверный формат файла: %w", err)
 	}
+	if profile.Version == "" && profile.Settings.SplitMode == "" &&
+		len(profile.Nodes) == 0 && len(profile.Subscriptions) == 0 &&
+		len(profile.AppRules) == 0 && len(profile.CustomLists) == 0 {
+		return "", fmt.Errorf("файл не содержит данных резервной копии VibeVPN")
+	}
 
+	oldSettings := a.storage.LoadSettings()
 	if profile.Settings.SplitMode != "" {
-		_ = a.storage.SaveSettings(profile.Settings)
+		if err := a.storage.SaveSettings(profile.Settings); err != nil {
+			return "", fmt.Errorf("ошибка сохранения настроек: %w", err)
+		}
 		if profile.Settings.ActiveNodeID != "" {
 			a.mu.Lock()
 			a.activeNodeID = profile.Settings.ActiveNodeID
@@ -2536,6 +2694,38 @@ func (a *App) ImportProfile() (string, error) {
 	}
 	if profile.CustomLists != nil {
 		_ = a.storage.SaveCustomLists(profile.CustomLists)
+	}
+
+	nodes := a.storage.LoadNodes()
+	a.mu.RLock()
+	curID := a.activeNodeID
+	a.mu.RUnlock()
+	if len(nodes) > 0 && findNodeByID(nodes, curID) == nil {
+		newID := nodes[0].ID
+		a.mu.Lock()
+		a.activeNodeID = newID
+		a.mu.Unlock()
+		s := a.storage.LoadSettings()
+		s.ActiveNodeID = newID
+		_ = a.storage.SaveSettings(s)
+	} else if len(nodes) == 0 {
+		a.mu.Lock()
+		a.activeNodeID = ""
+		a.mu.Unlock()
+	}
+
+	newSettings := a.storage.LoadSettings()
+	if oldSettings.AutoStart != newSettings.AutoStart {
+		_ = autostart.Sync(newSettings.AutoStart)
+	}
+	if oldSettings.Theme != newSettings.Theme {
+		if tr := a.getTray(); tr != nil {
+			tr.SetTheme(newSettings.Theme)
+		}
+	}
+	a.updateTrayStatus()
+	if a.controller != nil && a.controller.IsRunning() {
+		a.scheduleConfigReload()
 	}
 
 	return fmt.Sprintf("Успешно импортировано: узлов — %d, подписок — %d, списков — %d",

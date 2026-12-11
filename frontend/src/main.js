@@ -461,7 +461,10 @@ function switchPage(pageName) {
     }
   });
 
-  if (pageName === 'routing') {
+  if (pageName === 'dashboard') {
+    updateDashboardSubWidget();
+    drawCanvasGraph();
+  } else if (pageName === 'routing') {
     if (state.activeRoutingSubtab === 'apps') {
       loadRunningApps();
     } else {
@@ -496,6 +499,12 @@ async function handleSelectFastestNode() {
       showToast('Нет доступных узлов');
       return;
     }
+    try {
+      const freshNodes = await GetNodes();
+      if (Array.isArray(freshNodes) && freshNodes.length > 0) {
+        state.nodes = freshNodes;
+      }
+    } catch (_) {}
     state.activeNodeId = best.id;
     const cc = detectNodeCountry(best);
     const displayName = cleanNodeDisplayName(best.name);
@@ -671,7 +680,8 @@ async function handleImportBackup() {
         state.activeNodeId = await GetActiveNodeID();
       } catch (_) {}
       applyTheme(state.settings.theme || 'classic');
-      applyLanguage(state.settings.language || 'auto');
+      const eff = getEffectiveLanguage(state.settings.language, detectedSystemLanguage);
+      applyLanguage(eff);
       updatePrivacyBlurUI();
       updateStatusUI();
       updateHeroNodeDisplay();
@@ -1002,7 +1012,10 @@ function updateStatusUI() {
 }
 
 // Telemetry & Graph
+let isPollingTelemetry = false;
 async function pollTelemetry() {
+  if (isPollingTelemetry) return;
+  isPollingTelemetry = true;
   try {
     const stats = await GetTrafficStats();
     if (!isTransitioningVPN) {
@@ -1047,35 +1060,52 @@ async function pollTelemetry() {
         }
       }
     }
-    updateDashboardSubWidget();
 
-    // Push to chart
+    // Push to chart history
     state.speedHistory.down.shift();
     state.speedHistory.down.push(stats.down_speed || 0);
     state.speedHistory.up.shift();
     state.speedHistory.up.push(stats.up_speed || 0);
-    drawCanvasGraph();
 
-    if (state.activePage === 'traffic') {
+    if (state.activePage === 'dashboard') {
+      updateDashboardSubWidget();
+      drawCanvasGraph();
+    } else if (state.activePage === 'traffic') {
       loadConnections();
     }
   } catch (e) {
     // Polling error catch
+  } finally {
+    isPollingTelemetry = false;
   }
 }
 
 let currentGraphScale = 1024 * 1024; // 1 MB/s baseline scale floor
+let cachedGraphColors = null;
+
+function refreshGraphColors() {
+  const cs = getComputedStyle(document.documentElement);
+  cachedGraphColors = {
+    down: cs.getPropertyValue('--success').trim() || '#00C853',
+    up: cs.getPropertyValue('--primary').trim() || '#D0BCFF',
+    upRgb: cs.getPropertyValue('--primary-rgb').trim() || '208, 188, 255',
+  };
+}
 
 function drawCanvasGraph() {
   const canvas = document.getElementById('speed-canvas');
   if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+
   const ctx = canvas.getContext('2d');
   const dpr = window.devicePixelRatio || 1;
-  const rect = canvas.getBoundingClientRect();
+  const targetW = Math.round(rect.width * dpr);
+  const targetH = Math.round(rect.height * dpr);
 
-  if (canvas.width !== rect.width * dpr || canvas.height !== rect.height * dpr) {
-    canvas.width = rect.width * dpr;
-    canvas.height = rect.height * dpr;
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
   }
 
   ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -1141,12 +1171,11 @@ function drawCanvasGraph() {
     ctx.stroke();
   }
 
-  const cs = getComputedStyle(document.documentElement);
-  const downColor = cs.getPropertyValue('--success').trim() || '#00C853';
-  const upColor = cs.getPropertyValue('--primary').trim() || '#D0BCFF';
-  const upRgb = cs.getPropertyValue('--primary-rgb').trim() || '208, 188, 255';
-  renderLine(state.speedHistory.down, downColor, 'rgba(0, 200, 83, 0.15)');
-  renderLine(state.speedHistory.up, upColor, `rgba(${upRgb}, 0.12)`);
+  if (!cachedGraphColors) {
+    refreshGraphColors();
+  }
+  renderLine(state.speedHistory.down, cachedGraphColors.down, 'rgba(0, 200, 83, 0.15)');
+  renderLine(state.speedHistory.up, cachedGraphColors.up, `rgba(${cachedGraphColors.upRgb}, 0.12)`);
 }
 
 function applyTheme(theme) {
@@ -1159,7 +1188,10 @@ function applyTheme(theme) {
   try {
     localStorage.setItem('vibe_theme', tName);
   } catch (_) {}
-  drawCanvasGraph();
+  refreshGraphColors();
+  if (state.activePage === 'dashboard') {
+    drawCanvasGraph();
+  }
 }
 
 // ==================== ROUTING SUBTABS ====================
@@ -1200,6 +1232,8 @@ async function loadRunningApps() {
 
 function renderAppList() {
   const listEl = document.getElementById('process-list');
+  const scrollPane = document.querySelector('.content-pane');
+  const savedScrollTop = scrollPane ? scrollPane.scrollTop : 0;
   const filter = (state.runningAppsFilter || '').toLowerCase();
   let filtered = state.apps.filter(a => a.name.toLowerCase().includes(filter) || a.path.toLowerCase().includes(filter));
 
@@ -1218,7 +1252,7 @@ function renderAppList() {
     return;
   }
 
-  listEl.innerHTML = '';
+  const frag = document.createDocumentFragment();
   filtered.forEach(app => {
     const item = document.createElement('div');
     item.className = 'process-item';
@@ -1257,28 +1291,21 @@ function renderAppList() {
 
       try {
         await ToggleAppRule(app.path, app.name, checked);
-        scheduleRulesReload();
       } catch (err) {
+        app.enabled = !checked;
+        app.is_enabled = !checked;
+        renderAppList();
         showToast(`Ошибка правила: ${err}`);
       }
     });
 
-    listEl.appendChild(item);
+    frag.appendChild(item);
   });
-}
 
-// Running sing-box keeps the old config, so app rule changes need a tunnel restart (debounced for quick toggling)
-let rulesReloadTimer = null;
-function scheduleRulesReload() {
-  clearTimeout(rulesReloadTimer);
-  rulesReloadTimer = setTimeout(async () => {
-    if (!state.isConnected) return;
-    try {
-      await ToggleVPN(true);
-    } catch (e) {
-      console.warn('Hot reload rules error:', e);
-    }
-  }, 800);
+  listEl.replaceChildren(frag);
+  if (scrollPane) {
+    scrollPane.scrollTop = savedScrollTop;
+  }
 }
 
 document.getElementById('input-search-apps').addEventListener('input', (e) => {
@@ -1411,20 +1438,12 @@ document.addEventListener('click', (e) => {
 async function selectSplitMode(targetMode) {
   closeQuickModeDropdown();
   if (!targetMode) return;
+  const prevMode = state.settings.split_mode;
   state.settings.split_mode = targetMode;
   updateQuickModeCardUI(targetMode);
 
   try {
     await SaveSettings(state.settings);
-
-    // Hot reload tunnel if connected
-    if (state.isConnected) {
-      try {
-        await ToggleVPN(true);
-      } catch (e) {
-        console.warn('Hot reload mode error:', e);
-      }
-    }
 
     let modeName = t('mode_whitelist_short');
     if (targetMode === 'blacklist') modeName = t('mode_blacklist_short');
@@ -1433,6 +1452,8 @@ async function selectSplitMode(targetMode) {
 
     showToast(`${t('mode_changed_to')}: ${modeName}`);
   } catch (err) {
+    state.settings.split_mode = prevMode;
+    updateQuickModeCardUI(prevMode);
     showToast(`${t('settings_error_save')}: ${err}`);
   }
 }
@@ -2421,9 +2442,11 @@ function openLogsModal() {
   if (modalLogs) {
     modalLogs.classList.add('open');
   }
-  fetchAndRenderLogs();
+  fetchAndRenderLogs(true);
   if (logPollTimer) clearInterval(logPollTimer);
-  logPollTimer = setInterval(fetchAndRenderLogs, 1500);
+  logPollTimer = setInterval(() => {
+    if (!document.hidden) fetchAndRenderLogs(false);
+  }, 1500);
 }
 
 function closeLogsModal() {
@@ -2448,10 +2471,13 @@ filterBtns.forEach(btn => {
   });
 });
 
-async function fetchAndRenderLogs() {
+async function fetchAndRenderLogs(force = false) {
   try {
-    const logs = await GetCoreLogs(300);
-    rawLogData = logs || '';
+    const logs = (await GetCoreLogs(300)) || '';
+    if (!force && logs === rawLogData && logsTerminal && logsTerminal.children.length > 0) {
+      return;
+    }
+    rawLogData = logs;
     renderFormattedLogs(rawLogData);
   } catch (err) {
     console.error('Failed to get core logs:', err);
@@ -2502,9 +2528,12 @@ function renderFormattedLogs(text) {
   }).join('');
 
   const shouldScroll = chkLogsAutoscroll?.checked;
+  const prevScrollTop = logsTerminal.scrollTop;
   logsTerminal.innerHTML = html;
   if (shouldScroll) {
     logsTerminal.scrollTop = logsTerminal.scrollHeight;
+  } else {
+    logsTerminal.scrollTop = prevScrollTop;
   }
 }
 
@@ -2685,20 +2714,38 @@ document.getElementById('btn-add-sub').addEventListener('click', async () => {
 let isUpdatingConnections = false;
 async function loadConnections() {
   if (isUpdatingConnections) return;
-  isUpdatingConnections = true;
   const container = document.getElementById('connections-tree');
+  if (!container) return;
+
+  const setEmptyState = () => {
+    const msg = t('no_active_conn');
+    const existing = container.querySelector('.conn-empty-state');
+    if (existing) {
+      if (existing.textContent !== msg) existing.textContent = msg;
+    } else {
+      container.innerHTML = `<div class="conn-empty-state" style="padding: 40px; text-align: center; color: var(--on-surface-muted);">${escapeHtml(msg)}</div>`;
+    }
+  };
+
+  if (!state.isConnected) {
+    setEmptyState();
+    return;
+  }
+
+  isUpdatingConnections = true;
   try {
     const groups = await GetConnections();
     if (!groups || groups.length === 0) {
-      container.innerHTML = `<div style="padding: 40px; text-align: center; color: var(--on-surface-muted);">${t('no_active_conn')}</div>`;
+      setEmptyState();
       return;
     }
 
-    // Remember currently open processes so dynamic update doesn't collapse them
+    // Remember currently open processes and outer content-pane scroll so 1s refreshes stay steady
     const openProcs = new Set(Array.from(container.querySelectorAll('.conn-group.open .conn-proc-title')).map(el => el.innerText.trim()));
-    const savedScrollTop = container.scrollTop;
+    const scrollPane = document.querySelector('.content-pane');
+    const savedScrollTop = scrollPane ? scrollPane.scrollTop : 0;
 
-    container.innerHTML = '';
+    const frag = document.createDocumentFragment();
     groups.forEach(g => {
       const groupEl = document.createElement('div');
       const procName = (g.process || 'System').trim();
@@ -2744,10 +2791,13 @@ async function loadConnections() {
         groupEl.classList.toggle('open');
       });
 
-      container.appendChild(groupEl);
+      frag.appendChild(groupEl);
     });
 
-    container.scrollTop = savedScrollTop;
+    container.replaceChildren(frag);
+    if (scrollPane) {
+      scrollPane.scrollTop = savedScrollTop;
+    }
   } catch (err) {
     container.innerHTML = `<div style="padding: 30px; text-align: center; color: var(--error);">Ошибка получения соединений: ${escapeHtml(String(err))}</div>`;
   } finally {
@@ -2928,6 +2978,8 @@ document.getElementById('btn-save-settings').addEventListener('click', async () 
     applyLanguage(eff);
     updateStatusUI();
     updateHeroNodeDisplay();
+    updateQuickModeCardUI(state.settings.split_mode);
+    updateDashboardSubWidget();
     renderNodeCategoryTabs();
     renderNodesList();
     updatePrivacyBlurUI();
@@ -3517,6 +3569,8 @@ document.querySelectorAll('.modal-overlay').forEach(overlay => {
 
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
+    closeNodePicker();
+    closeQuickModeDropdown();
     document.querySelectorAll('.modal-overlay.open').forEach(m => {
       closeModalSafely(m);
     });
@@ -3571,6 +3625,8 @@ async function initApp() {
         applyLanguage(eff);
         updateStatusUI();
         updateHeroNodeDisplay();
+        updateQuickModeCardUI(state.settings.split_mode);
+        updateDashboardSubWidget();
         renderNodeCategoryTabs();
         renderNodesList();
         try {
@@ -3602,7 +3658,16 @@ async function initApp() {
     document.getElementById('stat-ping').innerText = initStats.ping > 0 ? `${initStats.ping} ms` : '— ms';
     document.getElementById('stat-server-ip').innerText = initStats.ip || '—';
 
-    state.pollTimer = setInterval(pollTelemetry, 1000);
+    state.pollTimer = setInterval(() => {
+      if (!document.hidden) {
+        pollTelemetry();
+      }
+    }, 1000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        pollTelemetry();
+      }
+    });
     setTimeout(checkAndDisplayConflicts, 800);
 
     EventsOn('tray:error', (msg) => {
@@ -3695,8 +3760,8 @@ headerUpdateBadge?.addEventListener('click', (e) => {
     if (updateCard) {
       updateCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
       updateCard.style.transition = 'box-shadow 0.3s ease, border-color 0.3s ease';
-      updateCard.style.borderColor = 'rgba(167, 139, 250, 0.7)';
-      updateCard.style.boxShadow = '0 0 20px rgba(167, 139, 250, 0.35)';
+      updateCard.style.borderColor = 'var(--primary)';
+      updateCard.style.boxShadow = '0 0 20px rgba(var(--primary-rgb), 0.35)';
       setTimeout(() => {
         updateCard.style.borderColor = '';
         updateCard.style.boxShadow = '';

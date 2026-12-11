@@ -101,3 +101,30 @@ func TestCustomListsCompactStorageAndCleanup(t *testing.T) {
 		t.Fatalf("expected orphaned cache file list-1.json to be removed")
 	}
 }
+
+func TestStorageCacheIsolationAndInvalidation(t *testing.T) {
+	s := NewStorageWithDir(t.TempDir())
+	if err := s.SaveNodes([]models.Node{{ID: "n1", Name: "Node 1", Ping: 50}}); err != nil {
+		t.Fatal(err)
+	}
+
+	first := s.LoadNodes()
+	if len(first) != 1 || first[0].Ping != 50 {
+		t.Fatalf("unexpected initial nodes: %+v", first)
+	}
+	// Mutating returned slice must not poison in-memory cache
+	first[0].Ping = 999
+	second := s.LoadNodes()
+	if len(second) != 1 || second[0].Ping != 50 {
+		t.Fatalf("cache was poisoned by caller mutation: %+v", second)
+	}
+
+	// Saving updated nodes invalidates cache
+	if err := s.SaveNodes([]models.Node{{ID: "n1", Name: "Node 1", Ping: 25}}); err != nil {
+		t.Fatal(err)
+	}
+	third := s.LoadNodes()
+	if len(third) != 1 || third[0].Ping != 25 {
+		t.Fatalf("expected updated cache after SaveNodes, got %+v", third)
+	}
+}

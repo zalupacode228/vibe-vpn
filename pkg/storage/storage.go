@@ -11,13 +11,16 @@ import (
 )
 
 type Storage struct {
-	mu           sync.RWMutex
-	appDir       string
-	settingsPath string
-	nodesPath    string
-	subsPath     string
-	rulesPath    string
-	listsPath    string
+	mu            sync.RWMutex
+	appDir        string
+	settingsPath  string
+	nodesPath     string
+	subsPath      string
+	rulesPath     string
+	listsPath     string
+	settingsCache *models.Settings
+	nodesCache    []models.Node
+	nodesCached   bool
 }
 
 func NewStorage() *Storage {
@@ -47,22 +50,33 @@ func (s *Storage) GetAppDir() string {
 
 func (s *Storage) LoadSettings() models.Settings {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
+	if s.settingsCache != nil {
+		cached := *s.settingsCache
+		s.mu.RUnlock()
+		return cached
+	}
+	s.mu.RUnlock()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.settingsCache != nil {
+		return *s.settingsCache
+	}
 
 	defaultSettings := models.Settings{
-		Language:       "auto",
-		Theme:          "classic",
-		SplitMode:      "whitelist",
-		PrivacyBlur:    false,
-		AutoStart:      false,
-		MinimizeToTray: true,
-		StrictRoute:    false,
-		BypassLAN:      true,
-		BypassRU:       false,
-		MTU:            1400,
-		TunMTU:         1400,
-		RemoteDNS:      "https://1.1.1.1/dns-query",
-		DirectDNS:      "local",
+		Language:                "auto",
+		Theme:                   "classic",
+		SplitMode:               "whitelist",
+		PrivacyBlur:             false,
+		AutoStart:               false,
+		MinimizeToTray:          true,
+		StrictRoute:             false,
+		BypassLAN:               true,
+		BypassRU:                false,
+		MTU:                     1400,
+		TunMTU:                  1400,
+		RemoteDNS:               "https://1.1.1.1/dns-query",
+		DirectDNS:               "local",
 		UserAgent:               "v2rayNG/1.8.5",
 		HWID:                    GetMachineHWID(),
 		AutoUpdateSubs:          true,
@@ -73,6 +87,8 @@ func (s *Storage) LoadSettings() models.Settings {
 
 	data, err := os.ReadFile(s.settingsPath)
 	if err != nil {
+		copyVal := defaultSettings
+		s.settingsCache = &copyVal
 		return defaultSettings
 	}
 
@@ -102,12 +118,15 @@ func (s *Storage) LoadSettings() models.Settings {
 	if loaded.HWID == "" {
 		loaded.HWID = GetMachineHWID()
 	}
+	copyVal := loaded
+	s.settingsCache = &copyVal
 	return loaded
 }
 
 func (s *Storage) SaveSettings(settings models.Settings) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.settingsCache = nil
 
 	// Read existing map to keep other properties untouched
 	var existing map[string]interface{}
@@ -147,28 +166,56 @@ func (s *Storage) SaveSettings(settings models.Settings) error {
 	return atomicWriteFile(s.settingsPath, data, 0644)
 }
 
+func cloneNodesSlice(src []models.Node) []models.Node {
+	if len(src) == 0 {
+		return []models.Node{}
+	}
+	out := make([]models.Node, len(src))
+	copy(out, src)
+	return out
+}
+
 func (s *Storage) LoadNodes() []models.Node {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
+	if s.nodesCached {
+		out := cloneNodesSlice(s.nodesCache)
+		s.mu.RUnlock()
+		return out
+	}
+	s.mu.RUnlock()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.nodesCached {
+		return cloneNodesSlice(s.nodesCache)
+	}
 
 	data, err := os.ReadFile(s.nodesPath)
 	if err != nil {
 		data, err = os.ReadFile(filepath.Join(s.appDir, "user_nodes.json"))
 		if err != nil {
+			s.nodesCache = []models.Node{}
+			s.nodesCached = true
 			return []models.Node{}
 		}
 	}
 	var nodes []models.Node
-	_ = json.Unmarshal(data, &nodes)
-	if nodes == nil {
+	if err := json.Unmarshal(data, &nodes); err != nil {
 		return []models.Node{}
 	}
-	return nodes
+	if nodes == nil {
+		nodes = []models.Node{}
+	}
+	s.nodesCache = nodes
+	s.nodesCached = true
+	return cloneNodesSlice(nodes)
 }
 
 func (s *Storage) SaveNodes(nodes []models.Node) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.nodesCache = nil
+	s.nodesCached = false
 
 	if nodes == nil {
 		nodes = []models.Node{}

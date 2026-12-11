@@ -249,7 +249,12 @@ func (c *Controller) MeasureProxyDelay(outboundTag string, timeout time.Duration
 	if timeoutMs <= 0 {
 		timeoutMs = 4000
 	}
-	httpClient := &http.Client{Timeout: timeout + 1500*time.Millisecond}
+	overallTimeout := time.Duration(timeoutMs)*time.Millisecond + 2500*time.Millisecond
+	deadline := time.Now().Add(overallTimeout)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+
+	httpClient := &http.Client{}
 
 	probeTargets := []string{
 		"https://cp.cloudflare.com/generate_204",
@@ -261,16 +266,34 @@ func (c *Controller) MeasureProxyDelay(outboundTag string, timeout time.Duration
 	}
 
 	var lastErr error
+outer:
 	for _, tag := range tags {
 		for _, testURL := range probeTargets {
+			rem := time.Until(deadline)
+			if rem < 500*time.Millisecond {
+				if lastErr == nil {
+					lastErr = context.DeadlineExceeded
+				}
+				break outer
+			}
+			attemptMs := timeoutMs
+			if attemptMs > 3000 {
+				attemptMs = 3000
+			}
+			if remMs := int(rem.Milliseconds()); remMs < attemptMs {
+				attemptMs = remMs
+			}
+
 			apiURL := fmt.Sprintf(
 				"http://127.0.0.1:9090/proxies/%s/delay?url=%s&timeout=%d",
 				url.PathEscape(tag),
 				url.QueryEscape(testURL),
-				timeoutMs,
+				attemptMs,
 			)
-			req, err := http.NewRequest("GET", apiURL, nil)
+			reqCtx, reqCancel := context.WithTimeout(ctx, time.Duration(attemptMs)*time.Millisecond+700*time.Millisecond)
+			req, err := http.NewRequestWithContext(reqCtx, "GET", apiURL, nil)
 			if err != nil {
+				reqCancel()
 				lastErr = err
 				continue
 			}
@@ -278,11 +301,13 @@ func (c *Controller) MeasureProxyDelay(outboundTag string, timeout time.Duration
 
 			resp, err := httpClient.Do(req)
 			if err != nil {
+				reqCancel()
 				lastErr = err
 				continue
 			}
 			body, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
+			reqCancel()
 
 			if resp.StatusCode == http.StatusOK {
 				var res struct {
@@ -300,6 +325,9 @@ func (c *Controller) MeasureProxyDelay(outboundTag string, timeout time.Duration
 				lastErr = fmt.Errorf("%s", errResp.Message)
 			} else {
 				lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
+			}
+			if resp.StatusCode == http.StatusNotFound {
+				break
 			}
 		}
 	}
@@ -390,6 +418,9 @@ func formatBytesPretty(b int64) string {
 }
 
 func (c *Controller) GetConnections() ([]models.ConnectionGroup, error) {
+	if !c.IsRunning() {
+		return []models.ConnectionGroup{}, nil
+	}
 	client := c.httpClient
 	if client == nil {
 		client = &http.Client{Timeout: 2 * time.Second}
@@ -497,7 +528,12 @@ func (c *Controller) GetConnections() ([]models.ConnectionGroup, error) {
 		sortedGroups = append(sortedGroups, g)
 	}
 	sort.Slice(sortedGroups, func(i, j int) bool {
-		return (sortedGroups[i].down + sortedGroups[i].up) > (sortedGroups[j].down + sortedGroups[j].up)
+		ti := sortedGroups[i].down + sortedGroups[i].up
+		tj := sortedGroups[j].down + sortedGroups[j].up
+		if ti != tj {
+			return ti > tj
+		}
+		return strings.ToLower(sortedGroups[i].process) < strings.ToLower(sortedGroups[j].process)
 	})
 
 	var result []models.ConnectionGroup

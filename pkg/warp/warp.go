@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"strings"
 	"time"
 	"vibe-go/pkg/models"
 )
@@ -229,33 +231,49 @@ func generateMasque() (*models.Node, error) {
 		req.Header.Set("User-Agent", "Mozilla/5.0")
 		if resp, err := client.Do(req); err == nil {
 			defer resp.Body.Close()
-			var poolData struct {
-				Keys []struct {
+			if resp.StatusCode == http.StatusOK {
+				type masqueKey struct {
 					Address       string `json:"address"`
 					PrivateKeyRaw string `json:"private_key_raw"`
-				} `json:"keys"`
-			}
-			if err := json.NewDecoder(resp.Body).Decode(&poolData); err == nil && len(poolData.Keys) > 0 {
-				idx := int(time.Now().UnixNano() % int64(len(poolData.Keys)))
-				if idx < 0 {
-					idx = -idx
 				}
-				k := poolData.Keys[idx]
-				v4 := "172.16.0.2"
+				var poolData struct {
+					Keys []masqueKey `json:"keys"`
+				}
+				if err := json.NewDecoder(resp.Body).Decode(&poolData); err == nil && len(poolData.Keys) > 0 {
+					var valid []masqueKey
+					for _, item := range poolData.Keys {
+						if strings.TrimSpace(item.PrivateKeyRaw) != "" {
+							valid = append(valid, item)
+						}
+					}
+					if len(valid) > 0 {
+						idx := int(time.Now().UnixNano() % int64(len(valid)))
+						if idx < 0 {
+							idx = -idx
+						}
+						k := valid[idx]
+						v4 := "172.16.0.2"
+						if addr := strings.TrimSpace(strings.Split(k.Address, "/")[0]); addr != "" {
+							if ip := net.ParseIP(addr); ip != nil && ip.To4() != nil {
+								v4 = ip.To4().String()
+							}
+						}
 
-				return &models.Node{
-					ID:               fmt.Sprintf("node_warp_masque_%d", time.Now().UnixMilli()),
-					Name:             "Cloudflare WARP (MASQUE)",
-					Protocol:         "masque",
-					ProtocolLabel:    "Cloudflare WARP (MASQUE)",
-					Server:           "162.159.198.2",
-					Port:             443,
-					PrivateKey:       k.PrivateKeyRaw,
-					SNI:              "www.microsoft.com",
-					LocalAddress:     v4 + "/32",
-					SubscriptionName: "Cloudflare WARP",
-					Ping:             0,
-				}, nil
+						return &models.Node{
+							ID:               fmt.Sprintf("node_warp_masque_%d", time.Now().UnixMilli()),
+							Name:             "Cloudflare WARP (MASQUE)",
+							Protocol:         "masque",
+							ProtocolLabel:    "Cloudflare WARP (MASQUE)",
+							Server:           "162.159.198.2",
+							Port:             443,
+							PrivateKey:       strings.TrimSpace(k.PrivateKeyRaw),
+							SNI:              "www.microsoft.com",
+							LocalAddress:     v4 + "/32",
+							SubscriptionName: "Cloudflare WARP",
+							Ping:             0,
+						}, nil
+					}
+				}
 			}
 		}
 	}

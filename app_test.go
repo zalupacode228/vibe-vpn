@@ -139,3 +139,63 @@ func TestGetBootstrapData(t *testing.T) {
 		t.Fatalf("unexpected BootstrapData: %+v", boot)
 	}
 }
+
+func TestCancelConfigReloadInvalidatesGeneration(t *testing.T) {
+	a := &App{
+		storage:    storage.NewStorageWithDir(t.TempDir()),
+		controller: singbox.NewController(),
+	}
+	a.scheduleConfigReload()
+	a.reloadMu.Lock()
+	gen1 := a.reloadGen
+	a.reloadMu.Unlock()
+
+	a.cancelConfigReload()
+	a.reloadMu.Lock()
+	gen2 := a.reloadGen
+	timerNil := a.reloadTimer == nil
+	a.reloadMu.Unlock()
+
+	if gen2 <= gen1 || !timerNil {
+		t.Fatalf("expected cancelConfigReload to bump gen (%d -> %d) and nil timer (%v)", gen1, gen2, timerNil)
+	}
+}
+
+func TestAddCustomAppReenablesExistingDisabledRule(t *testing.T) {
+	tmpDir := t.TempDir()
+	st := storage.NewStorageWithDir(tmpDir)
+	_ = st.SaveRules([]models.AppRule{
+		{Path: `C:\Apps\Demo.exe`, Name: "Demo.exe", Enabled: false, IsEnabled: false, IsCustom: true},
+	})
+	a := &App{
+		storage:    st,
+		controller: singbox.NewController(),
+	}
+	rule, err := a.AddCustomApp(`C:\Apps\Demo.exe`)
+	if err != nil {
+		t.Fatalf("AddCustomApp failed: %v", err)
+	}
+	if !rule.Enabled || !rule.IsEnabled {
+		t.Fatalf("expected AddCustomApp to re-enable existing disabled rule: %+v", rule)
+	}
+	saved := st.LoadRules()
+	if len(saved) != 1 || !saved[0].Enabled {
+		t.Fatalf("expected saved rule enabled, got %+v", saved)
+	}
+}
+
+func TestNodesConfigEqual(t *testing.T) {
+	base := models.Node{ID: "n1", Name: "DE 1", Protocol: "vless", Server: "1.2.3.4", Port: 443, UUID: "abc", SNI: "example.com", Ping: 30}
+	renamed := base
+	renamed.Name = "DE 1 Fast"
+	renamed.Ping = 120
+	if !nodesConfigEqual(base, renamed) {
+		t.Fatalf("expected rename/ping change not to trigger config diff")
+	}
+
+	changedPort := base
+	changedPort.Port = 8443
+	if nodesConfigEqual(base, changedPort) {
+		t.Fatalf("expected port change to be detected as config diff")
+	}
+}
