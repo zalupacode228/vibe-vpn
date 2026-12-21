@@ -34,3 +34,15 @@ jobs:
 
       - name: Test
         run: go test -short ./...
+
+      - name: Build application
+        run: |
+          go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
+          wails build -platform windows/amd64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VPN-test-build
+          path: build/bin/VPN.exe
+          if-no-files-found: error
+          retention-days: 7
