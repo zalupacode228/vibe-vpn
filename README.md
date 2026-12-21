@@ -8,7 +8,7 @@
 
 ![Platform](https://img.shields.io/badge/Платформа-Windows%2010%20%2F%2011%20x64-0078D6?logo=windows&logoColor=white)
 ![Version](https://img.shields.io/badge/Версия-v1.2.4-brightgreen.svg)
-![Go](https://img.shields.io/badge/Go-1.23%2B-00ADD8?logo=go&logoColor=white)
+![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)
 ![Wails](https://img.shields.io/badge/Wails-v2-DF0000?logo=wails&logoColor=white)
 ![Sing-Box](https://img.shields.io/badge/Ядро-sing--box%201.14-FF6B00?logo=box&logoColor=white)
 ![License](https://img.shields.io/badge/Лицензия-MIT-green.svg)
@@ -48,7 +48,7 @@
 - **WARP Detour (Clean IP)** — каскад через Cloudflare WARP поверх любого прокси. ChatGPT, Claude, Netflix без капч и блокировок.
 - **Генератор WARP** — AmneziaWG (обход ТСПУ/DPI) и MASQUE/HTTP3 в один клик; импорт `.conf` файлов.
 - **Быстрейший узел** — автовыбор сервера с наименьшим пингом.
-- **Kill Switch** — блокировка утечек при обрыве туннеля.
+- **Kill Switch** — фильтры Windows (WFP) не пускают трафик мимо туннеля, даже если ядро упало или перезапускается.
 - **Bypass RU** — российские сервисы (банки, Госуслуги, VK) идут напрямую мимо VPN.
 - **AdBlock** — блокировка рекламы и трекеров на уровне DNS.
 - **QR-импорт** — с экрана, из буфера, файла или веб-камеры; одиночные узлы и подписки.
@@ -73,7 +73,7 @@
 ## 🛠️ Сборка из исходников
 
 ### Требования
-- **Go**: `1.22+` или `1.23+` ([golang.org](https://go.dev/dl/))
+- **Go**: `1.26+` ([golang.org](https://go.dev/dl/))
 - **Node.js**: `18+` или `20+` ([nodejs.org](https://nodejs.org/))
 - **Wails CLI v2**:
   ```powershell
@@ -109,7 +109,7 @@ vibe-go/
 ├── app.go                 # Контроллер Wails, обработчики диалогов и вызовы Windows API
 ├── main.go                # Точка входа, синглтон-мьютекс и конфигурация окна Wails
 ├── assets/
-│   ├── core/              # Встроенное ядро (sing-box.exe с поддержкой AWG + wintun.dll)
+│   ├── core/              # Встроенное ядро (sing-box.exe с поддержкой AWG + wintun.dll) и их SHA-256 в checksums.txt
 │   └── screenshots/       # Скриншоты интерфейса для документации
 ├── build/
 │   ├── appicon.png        # Фирменная векторная иконка щита (1024x1024)
@@ -120,7 +120,7 @@ vibe-go/
 │   ├── singbox/           # Генератор конфигураций sing-box, роутер и процессный контроллер
 │   ├── procmon/           # Диспетчер процессов Windows и извлечение иконок .exe
 │   ├── storage/           # Сохранение конфигураций в %APPDATA%\VPN
-│   ├── subs/              # Парсер подписок и декодер Base64/Clash
+│   ├── subs/              # Парсер подписок и декодер Base64
 │   ├── pinger/            # Движок параллельного TCP/ICMP пинга
 │   ├── warp/              # Генератор и парсер Cloudflare WARP / AmneziaWG
 │   └── tray/              # Интеграция с системным треем Windows

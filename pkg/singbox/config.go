@@ -10,8 +10,13 @@ import (
 	"vibe-go/pkg/models"
 )
 
-const ClashSecret = "vibe_internal_clash_secret_9090"
 const ProbePort = 10809
+
+// Addresses of the TUN adapter. The kill switch uses them to recognise tunnelled traffic.
+const (
+	TunAddr4 = "172.19.0.1"
+	TunAddr6 = "fdfe:dcba:9876::1"
+)
 
 var bypassRUDomains = []string{
 	".ru", ".su", ".xn--p1ai", ".рф",
@@ -332,6 +337,9 @@ func (b *ConfigBuilder) GenerateConfig(
 			if node.Flow != "" {
 				proxyOut["flow"] = node.Flow
 			}
+			if enc := strings.TrimSpace(node.Encryption); enc != "" && !strings.EqualFold(enc, "none") {
+				proxyOut["encryption"] = enc
+			}
 			sec := strings.ToLower(strings.TrimSpace(node.Security))
 			useTLS := sec == "tls" || sec == "reality" || (sec == "" && (node.Port == 443 || serverSNI != "" || node.PublicKey != ""))
 			if useTLS {
@@ -408,16 +416,13 @@ func (b *ConfigBuilder) GenerateConfig(
 		}
 	}
 
-	// Collect server host and SNI to prevent routing loop & ensure local resolution
+	// Collect the server host to prevent a routing loop & ensure local resolution.
+	// The SNI must not be here: with Reality it is a real third-party site (e.g. www.google.com),
+	// and routing it "direct" would leak the user's own visits to that site outside the VPN.
 	var bypassDomains []string
 	var bypassIPs []string
 
-	candidates := []string{serverHost, serverSNI}
-	for _, cand := range candidates {
-		cand = strings.TrimSpace(cand)
-		if cand == "" {
-			continue
-		}
+	if cand := strings.TrimSpace(serverHost); cand != "" {
 		if ip := net.ParseIP(cand); ip != nil {
 			if !contains(bypassIPs, cand) {
 				bypassIPs = append(bypassIPs, cand)
@@ -841,9 +846,9 @@ func (b *ConfigBuilder) GenerateConfig(
 		dnsStrategy = "ipv4_only"
 	}
 
-	tunAddresses := []string{"172.19.0.1/30", "fdfe:dcba:9876::1/126"}
-	if settings.BlockIPv6 {
-		tunAddresses = []string{"172.19.0.1/30"}
+	tunAddresses := []string{TunAddr4 + "/30"}
+	if !settings.BlockIPv6 && hostIPv6Detector() {
+		tunAddresses = append(tunAddresses, TunAddr6+"/126")
 	}
 
 	config := map[string]interface{}{
@@ -874,6 +879,7 @@ func (b *ConfigBuilder) GenerateConfig(
 				"tag":         "internal-probe",
 				"listen":      "127.0.0.1",
 				"listen_port": ProbePort,
+				"users":       []map[string]string{{"username": ProbeUser, "password": ProbePass}},
 			},
 		},
 		"outbounds": outbounds,
@@ -932,8 +938,14 @@ func buildTLSMap(node *models.Node, serverSNI string, enabled bool) map[string]i
 
 func buildTransportMap(node *models.Node) map[string]interface{} {
 	netType := strings.ToLower(strings.TrimSpace(node.Network))
-	if netType == "" || netType == "tcp" {
+	// Xray and sing-box name some transports differently.
+	switch netType {
+	case "", "tcp", "raw":
 		return nil
+	case "h2":
+		netType = "http"
+	case "splithttp":
+		netType = "xhttp"
 	}
 	transMap := map[string]interface{}{
 		"type": netType,
@@ -972,6 +984,19 @@ func buildTransportMap(node *models.Node) map[string]interface{} {
 		}
 		if sn != "" {
 			transMap["service_name"] = sn
+		}
+	case "http":
+		if node.Path != "" {
+			transMap["path"] = node.Path
+		}
+		var hosts []string
+		for _, h := range strings.Split(node.Host, ",") {
+			if h = strings.TrimSpace(h); h != "" {
+				hosts = append(hosts, h)
+			}
+		}
+		if len(hosts) > 0 {
+			transMap["host"] = hosts
 		}
 	case "httpupgrade":
 		if node.Path != "" {
@@ -1091,6 +1116,48 @@ func splitDNSHostPort(raw string) (string, int) {
 		return host, 0
 	}
 	return strings.Trim(raw, "[]"), 0
+}
+
+var hostIPv6Detector = detectHostGlobalIPv6
+
+// HostHasIPv6 reports whether a physical adapter currently has a public IPv6 address.
+func HostHasIPv6() bool {
+	return hostIPv6Detector()
+}
+
+func detectHostGlobalIPv6() bool {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return false
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		if strings.EqualFold(iface.Name, "vpn-tun") {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			var ip net.IP
+			switch v := a.(type) {
+			case *net.IPNet:
+				ip = v.IP
+			case *net.IPAddr:
+				ip = v.IP
+			}
+			if ip == nil || ip.To4() != nil {
+				continue
+			}
+			if ip.IsGlobalUnicast() && !ip.IsPrivate() {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func sanitizeCIDRs(entries []string) []string {

@@ -727,3 +727,49 @@ func TestCustomListBlockAndPriority(t *testing.T) {
 	}
 	runSingBoxCheck(t, "test_custom_list_block_priority", cfgBytes)
 }
+
+func TestAutoIPv6OnTUN(t *testing.T) {
+	origDetector := hostIPv6Detector
+	defer func() { hostIPv6Detector = origDetector }()
+
+	b := NewConfigBuilder()
+	node := &models.Node{Protocol: "vless", Server: "1.1.1.1", Port: 443, UUID: "00000000-0000-0000-0000-000000000000"}
+
+	extractTunAddrs := func(blockIPv6 bool, hostHasIPv6 bool) []string {
+		hostIPv6Detector = func() bool { return hostHasIPv6 }
+		cfgBytes, err := b.GenerateConfig("whitelist", nil, node, models.Settings{
+			SplitMode: "whitelist",
+			BlockIPv6: blockIPv6,
+			MTU:       1400,
+		})
+		if err != nil {
+			t.Fatalf("GenerateConfig error: %v", err)
+		}
+		var cfg struct {
+			Inbounds []struct {
+				Tag     string   `json:"tag"`
+				Address []string `json:"address"`
+			} `json:"inbounds"`
+		}
+		if err := json.Unmarshal(cfgBytes, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		for _, inb := range cfg.Inbounds {
+			if inb.Tag == "tun-in" {
+				return inb.Address
+			}
+		}
+		t.Fatalf("tun-in not found")
+		return nil
+	}
+
+	if addrs := extractTunAddrs(false, false); len(addrs) != 1 || addrs[0] != "172.19.0.1/30" {
+		t.Fatalf("expected IPv4-only TUN when host has no IPv6, got %v", addrs)
+	}
+	if addrs := extractTunAddrs(false, true); len(addrs) != 2 || addrs[1] != "fdfe:dcba:9876::1/126" {
+		t.Fatalf("expected dual-stack TUN when host has IPv6 and BlockIPv6=false, got %v", addrs)
+	}
+	if addrs := extractTunAddrs(true, true); len(addrs) != 1 || addrs[0] != "172.19.0.1/30" {
+		t.Fatalf("expected IPv4-only TUN when BlockIPv6=true even if host has IPv6, got %v", addrs)
+	}
+}

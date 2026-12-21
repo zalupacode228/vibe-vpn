@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -49,6 +50,21 @@ func ParseUserInfo(headerVal string) (upload, download, total, expire int64) {
 	return
 }
 
+var hwidHeaders = []string{"HWID", "X-HWID", "X-Device-Id", "Device-Id"}
+
+func setHWID(req *http.Request, hwid string) {
+	if hwid == "" {
+		return
+	}
+	for _, name := range hwidHeaders {
+		req.Header.Set(name, hwid)
+	}
+}
+
+// ErrNoNodes means the server answered but the body has no supported links (an error page, an expired
+// subscription, an unsupported format). Callers must keep the nodes they already have.
+var ErrNoNodes = errors.New("в ответе подписки нет поддерживаемых узлов")
+
 func FetchAndParse(subURL string, subID string, subName string, userAgent string, hwid string) (*FetchResult, error) {
 	ua := strings.TrimSpace(userAgent)
 	if ua == "" {
@@ -63,11 +79,16 @@ func FetchAndParse(subURL string, subID string, subName string, userAgent string
 				return fmt.Errorf("stopped after 10 redirects")
 			}
 			req.Header.Set("User-Agent", ua)
-			if h != "" {
-				req.Header.Set("HWID", h)
-				req.Header.Set("X-HWID", h)
-				req.Header.Set("X-Device-Id", h)
-				req.Header.Set("Device-Id", h)
+			// The device ID is meant for the subscription server only: never pass it to another host or over a downgraded connection.
+			origin := via[0].URL
+			sameHost := strings.EqualFold(req.URL.Hostname(), origin.Hostname())
+			downgraded := origin.Scheme == "https" && req.URL.Scheme != "https"
+			if !sameHost || downgraded {
+				for _, name := range hwidHeaders {
+					req.Header.Del(name)
+				}
+			} else {
+				setHWID(req, h)
 			}
 			return nil
 		},
@@ -78,12 +99,7 @@ func FetchAndParse(subURL string, subID string, subName string, userAgent string
 		return nil, err
 	}
 	req.Header.Set("User-Agent", ua)
-	if h != "" {
-		req.Header.Set("HWID", h)
-		req.Header.Set("X-HWID", h)
-		req.Header.Set("X-Device-Id", h)
-		req.Header.Set("Device-Id", h)
-	}
+	setHWID(req, h)
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -133,6 +149,13 @@ func FetchAndParse(subURL string, subID string, subName string, userAgent string
 			node.SubscriptionName = subName
 			nodes = append(nodes, *node)
 		}
+	}
+
+	if len(nodes) == 0 {
+		if strings.Contains(content, "proxies:") {
+			return nil, fmt.Errorf("%w: сервер прислал формат Clash, попробуйте другой User-Agent в настройках", ErrNoNodes)
+		}
+		return nil, ErrNoNodes
 	}
 
 	return &FetchResult{

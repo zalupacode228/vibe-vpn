@@ -8,7 +8,7 @@
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0078D6?logo=windows&logoColor=white)
 ![Version](https://img.shields.io/badge/Version-v1.2.4-brightgreen.svg)
-![Go](https://img.shields.io/badge/Go-1.23%2B-00ADD8?logo=go&logoColor=white)
+![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)
 ![Wails](https://img.shields.io/badge/Wails-v2-DF0000?logo=wails&logoColor=white)
 ![Sing-Box](https://img.shields.io/badge/Core-sing--box%201.14-FF6B00?logo=box&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green.svg)
@@ -48,7 +48,7 @@
 - **WARP Detour (Clean IP)** — chain traffic through Cloudflare WARP on top of any proxy. ChatGPT, Claude, Netflix without captchas or datacenter blocks.
 - **WARP Generator** — AmneziaWG (anti-DPI) and MASQUE/HTTP3 in one click; `.conf` file import.
 - **Fastest Node** — auto-select the lowest-latency server.
-- **Kill Switch** — block all traffic on unexpected tunnel drop.
+- **Kill Switch** — Windows filters (WFP) keep traffic from bypassing the tunnel, even while the core is down or restarting.
 - **Bypass RU** — route Russian services (banks, government, VK) directly, bypassing VPN.
 - **AdBlock** — DNS-level ad and tracker blocking.
 - **QR Import** — from screen, clipboard, file, or webcam; single nodes and subscriptions.
@@ -73,7 +73,7 @@
 ## 🛠️ Building from Source
 
 ### Prerequisites
-- **Go**: `1.22+` or `1.23+` ([golang.org](https://go.dev/dl/))
+- **Go**: `1.26+` ([golang.org](https://go.dev/dl/))
 - **Node.js**: `18+` or `20+` ([nodejs.org](https://nodejs.org/))
 - **Wails CLI v2**:
   ```powershell
@@ -109,7 +109,7 @@ vibe-go/
 ├── app.go                 # Wails Go controller & Windows API bindings
 ├── main.go                # Application entrypoint, single-instance mutex & window config
 ├── assets/
-│   ├── core/              # Embedded core (sing-box.exe with AWG + wintun.dll)
+│   ├── core/              # Embedded core (sing-box.exe with AWG + wintun.dll) and their SHA-256 in checksums.txt
 │   └── screenshots/       # Documentation screenshots
 ├── build/
 │   ├── appicon.png        # Branded high-res vector shield icon (1024x1024)
@@ -120,7 +120,7 @@ vibe-go/
 │   ├── singbox/           # Sing-box JSON generator, routing rules & process controller
 │   ├── procmon/           # Windows active processes & exe icon extractor
 │   ├── storage/           # State persistence in %APPDATA%\VPN
-│   ├── subs/              # Subscription parser & Base64/Clash decoder
+│   ├── subs/              # Subscription parser & Base64 decoder
 │   ├── pinger/            # Concurrent TCP/ICMP ping engine
 │   ├── warp/              # Cloudflare WARP registration (AWG & MASQUE) & config parser
 │   └── tray/              # Windows system tray integration

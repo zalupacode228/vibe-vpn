@@ -1,10 +1,8 @@
 package main
 
 import (
-	"compress/gzip"
 	"context"
 	"embed"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,11 +10,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	goruntime "runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -27,6 +25,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"vibe-go/pkg/autostart"
+	"vibe-go/pkg/killswitch"
 	"vibe-go/pkg/models"
 	"vibe-go/pkg/pinger"
 	"vibe-go/pkg/procmon"
@@ -39,7 +38,7 @@ import (
 
 const AppVersion = "v1.2.4"
 
-//go:embed assets/core/sing-box.exe.gz assets/core/wintun.dll
+//go:embed assets/core/sing-box.exe.gz assets/core/wintun.dll assets/core/checksums.txt
 var embeddedCore embed.FS
 
 type App struct {
@@ -51,10 +50,13 @@ type App struct {
 	trayMu       sync.Mutex
 	trayClosed   bool
 	coreReady    chan struct{}
+	coreErr      error // set before coreReady is closed
 	activeNodeID string
 	mu           sync.RWMutex
 	lastFullPing time.Time
 	vpnMu        sync.Mutex
+	guard        *killswitch.Guard // active kill switch, protected by vpnMu
+	tunIPv6      bool              // IPv6 availability the running config was built for, protected by vpnMu
 	reloadMu     sync.Mutex
 	reloadTimer  *time.Timer
 	reloadGen    uint64
@@ -124,9 +126,9 @@ func NewApp() *App {
 		coreReady:    make(chan struct{}),
 		activeNodeID: activeID,
 	}
-	app.controller.SetOnStateChange(app.updateTrayStatus)
+	app.controller.SetOnStateChange(app.onCoreExit)
 	if !isBindingsBuild {
-		go app.unpackEmbeddedCore()
+		go app.prepareCore()
 	} else {
 		close(app.coreReady)
 	}
@@ -172,6 +174,7 @@ func (a *App) startup(ctx context.Context) {
 	}
 	go a.initTrayAsync(settings)
 	go a.startSubscriptionAutoUpdater()
+	go a.watchHostIPv6()
 }
 
 func (a *App) initTrayAsync(settings models.Settings) {
@@ -215,117 +218,6 @@ func (a *App) initTrayAsync(settings models.Settings) {
 	go a.startTrayTooltipUpdater()
 }
 
-func (a *App) unpackEmbeddedCore() {
-	defer close(a.coreReady)
-
-	appData := a.storage.GetAppDir()
-	coreDir := filepath.Join(appData, "core")
-	_ = os.MkdirAll(coreDir, 0755)
-
-	versionFile := filepath.Join(coreDir, ".core_version")
-	verBytes, _ := os.ReadFile(versionFile)
-	versionMismatch := strings.TrimSpace(string(verBytes)) != AppVersion
-
-	unpackRawIfChanged := func(srcPath, dstPath string, perm os.FileMode) bool {
-		f, err := embeddedCore.Open(srcPath)
-		if err != nil {
-			return false
-		}
-		srcInfo, err := f.Stat()
-		if err != nil {
-			f.Close()
-			return false
-		}
-		if !versionMismatch {
-			if dstInfo, err := os.Stat(dstPath); err == nil && dstInfo.Size() == srcInfo.Size() && dstInfo.Size() > 0 {
-				f.Close()
-				return true
-			}
-		}
-		tmpPath := dstPath + ".tmp"
-		out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
-		if err != nil {
-			f.Close()
-			return false
-		}
-		_, copyErr := io.Copy(out, f)
-		f.Close()
-		closeErr := out.Close()
-		if copyErr != nil || closeErr != nil {
-			_ = os.Remove(tmpPath)
-			return false
-		}
-		if err := os.Rename(tmpPath, dstPath); err != nil {
-			_ = os.Remove(tmpPath)
-			return false
-		}
-		return true
-	}
-
-	unpackGzipIfChanged := func(srcPath, dstPath string, perm os.FileMode) bool {
-		f, err := embeddedCore.Open(srcPath)
-		if err != nil {
-			return false
-		}
-		defer f.Close()
-
-		srcInfo, err := f.Stat()
-		if err != nil || srcInfo.Size() < 4 {
-			return false
-		}
-		rs, ok := f.(io.ReadSeeker)
-		if !ok {
-			return false
-		}
-
-		if !versionMismatch {
-			var trailer [4]byte
-			if _, err := rs.Seek(-4, io.SeekEnd); err == nil {
-				if _, err := io.ReadFull(rs, trailer[:]); err == nil {
-					expectedSize := int64(binary.LittleEndian.Uint32(trailer[:]))
-					if expectedSize > 0 {
-						if dstInfo, err := os.Stat(dstPath); err == nil && dstInfo.Size() == expectedSize {
-							return true
-						}
-					}
-				}
-			}
-			if _, err := rs.Seek(0, io.SeekStart); err != nil {
-				return false
-			}
-		}
-
-		gzr, err := gzip.NewReader(rs)
-		if err != nil {
-			return false
-		}
-		defer gzr.Close()
-
-		tmpPath := dstPath + ".tmp"
-		out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
-		if err != nil {
-			return false
-		}
-		_, copyErr := io.Copy(out, gzr)
-		closeErr := out.Close()
-		if copyErr != nil || closeErr != nil {
-			_ = os.Remove(tmpPath)
-			return false
-		}
-		if err := os.Rename(tmpPath, dstPath); err != nil {
-			_ = os.Remove(tmpPath)
-			return false
-		}
-		return true
-	}
-
-	okCore := unpackGzipIfChanged("assets/core/sing-box.exe.gz", filepath.Join(coreDir, "sing-box.exe"), 0755)
-	okTun := unpackRawIfChanged("assets/core/wintun.dll", filepath.Join(coreDir, "wintun.dll"), 0644)
-	if versionMismatch && okCore && okTun {
-		_ = os.WriteFile(versionFile, []byte(AppVersion), 0644)
-	}
-}
-
 func (a *App) domReady(ctx context.Context) {
 	if tr := a.getTray(); tr != nil {
 		go tr.SyncWindowIcon()
@@ -348,6 +240,7 @@ func (a *App) shutdown(ctx context.Context) {
 	if a.controller != nil {
 		_ = a.controller.Stop()
 	}
+	a.releaseGuardLocked()
 }
 
 // Window Controls
@@ -509,14 +402,15 @@ func (a *App) SaveSettings(settings models.Settings) error {
 			oldSettings.WarpDetour != settings.WarpDetour {
 			a.scheduleConfigReload()
 		}
+		if !settings.KillSwitch {
+			a.releaseGuardIfIdle()
+		}
 	}
 	return err
 }
 
 func (a *App) SetTheme(theme string) error {
-	s := a.storage.LoadSettings()
-	s.Theme = theme
-	if err := a.storage.SaveSettings(s); err != nil {
+	if err := a.storage.UpdateSettings(func(s *models.Settings) { s.Theme = theme }); err != nil {
 		return err
 	}
 	if tr := a.getTray(); tr != nil {
@@ -555,14 +449,16 @@ func (a *App) GetActiveNodeID() string {
 	return a.activeNodeID
 }
 
+func (a *App) saveActiveNodeID(id string) error {
+	return a.storage.UpdateSettings(func(s *models.Settings) { s.ActiveNodeID = id })
+}
+
 func (a *App) SetActiveNodeID(id string) error {
 	a.mu.Lock()
 	a.activeNodeID = id
 	a.mu.Unlock()
 
-	s := a.storage.LoadSettings()
-	s.ActiveNodeID = id
-	if err := a.storage.SaveSettings(s); err != nil {
+	if err := a.saveActiveNodeID(id); err != nil {
 		return err
 	}
 
@@ -587,18 +483,22 @@ func (a *App) AddManualNode(link string) (*models.Node, error) {
 		return nil, fmt.Errorf("не удалось разобрать ссылку узла")
 	}
 
-	nodes := a.storage.LoadNodes()
 	// Check if exact same node already exists (by content-hashed ID, allowing multiple SNI/UUIDs on same Server:Port)
-	for _, n := range nodes {
-		if n.ID == node.ID {
-			return &n, nil
+	result := node
+	err := a.storage.UpdateNodes(func(nodes []models.Node) []models.Node {
+		for i := range nodes {
+			if nodes[i].ID == node.ID {
+				existing := nodes[i]
+				result = &existing
+				return nodes
+			}
 		}
-	}
-	nodes = append(nodes, *node)
-	if err := a.storage.SaveNodes(nodes); err != nil {
+		return append(nodes, *node)
+	})
+	if err != nil {
 		return nil, err
 	}
-	return node, nil
+	return result, nil
 }
 
 type FileResult struct {
@@ -612,10 +512,10 @@ func (a *App) GenerateWarp(mode string) (*models.Node, error) {
 		return nil, err
 	}
 
-	nodes := a.storage.LoadNodes()
 	// Place generated node at the top
-	nodes = append([]models.Node{*node}, nodes...)
-	if err := a.storage.SaveNodes(nodes); err != nil {
+	if err := a.storage.UpdateNodes(func(nodes []models.Node) []models.Node {
+		return append([]models.Node{*node}, nodes...)
+	}); err != nil {
 		return nil, err
 	}
 
@@ -659,10 +559,10 @@ func (a *App) ImportWarpConfig(content string, customName string) (*models.Node,
 		return nil, err
 	}
 
-	nodes := a.storage.LoadNodes()
 	// Place imported node at the top
-	nodes = append([]models.Node{*node}, nodes...)
-	if err := a.storage.SaveNodes(nodes); err != nil {
+	if err := a.storage.UpdateNodes(func(nodes []models.Node) []models.Node {
+		return append([]models.Node{*node}, nodes...)
+	}); err != nil {
 		return nil, err
 	}
 
@@ -679,29 +579,27 @@ func (a *App) ClearCoreLogs() error {
 }
 
 func (a *App) DeleteNode(id string) error {
-	nodes := a.storage.LoadNodes()
 	updated := make([]models.Node, 0)
-	for _, n := range nodes {
-		if n.ID != id {
-			updated = append(updated, n)
+	err := a.storage.UpdateNodes(func(nodes []models.Node) []models.Node {
+		for _, n := range nodes {
+			if n.ID != id {
+				updated = append(updated, n)
+			}
 		}
-	}
+		return updated
+	})
 
 	a.mu.Lock()
 	wasActive := a.activeNodeID == id
 	if wasActive {
+		a.activeNodeID = ""
 		if len(updated) > 0 {
 			a.activeNodeID = updated[0].ID
-		} else {
-			a.activeNodeID = ""
 		}
-		s := a.storage.LoadSettings()
-		s.ActiveNodeID = a.activeNodeID
-		_ = a.storage.SaveSettings(s)
+		_ = a.saveActiveNodeID(a.activeNodeID)
 	}
 	a.mu.Unlock()
 
-	err := a.storage.SaveNodes(updated)
 	if len(updated) == 0 && a.controller.IsRunning() {
 		_, _, _ = a.ToggleVPN(false)
 	} else if wasActive && len(updated) > 0 && a.controller.IsRunning() {
@@ -716,18 +614,23 @@ func (a *App) PingAllNodes() map[string]int {
 	nodes := a.storage.LoadNodes()
 	res := pinger.PingAllWithMode(nodes, a.controller.IsRunning())
 
-	// Re-load fresh nodes after network I/O so concurrent adds/refreshes are preserved
-	fresh := a.storage.LoadNodes()
-	for i := range fresh {
-		if p, ok := res[fresh[i].ID]; ok {
-			fresh[i].Ping = p
-		}
-	}
-	_ = a.storage.SaveNodes(fresh)
+	a.savePings(res)
 	a.mu.Lock()
 	a.lastFullPing = time.Now()
 	a.mu.Unlock()
 	return res
+}
+
+// savePings stores measured pings in the current node list, so nodes added or refreshed during the measurement survive.
+func (a *App) savePings(pings map[string]int) {
+	_ = a.storage.UpdateNodes(func(nodes []models.Node) []models.Node {
+		for i := range nodes {
+			if p, ok := pings[nodes[i].ID]; ok {
+				nodes[i].Ping = p
+			}
+		}
+		return nodes
+	})
 }
 
 func (a *App) PingNode(id string) int {
@@ -745,14 +648,7 @@ func (a *App) PingNode(id string) int {
 		return 0
 	}
 	p := pinger.PingNodeWithMode(*target, 2500*time.Millisecond, tunActive)
-	fresh := a.storage.LoadNodes()
-	for i := range fresh {
-		if fresh[i].ID == id {
-			fresh[i].Ping = p
-			_ = a.storage.SaveNodes(fresh)
-			break
-		}
-	}
+	a.savePings(map[string]int{id: p})
 	return p
 }
 
@@ -775,7 +671,6 @@ func (a *App) AddSubscription(name string, url string) ([]models.Node, error) {
 		return nil, fmt.Errorf("ошибка загрузки подписки: %w", err)
 	}
 
-	subsList := a.storage.LoadSubscriptions()
 	newSub := models.Subscription{
 		ID:          subID,
 		Name:        name,
@@ -788,13 +683,16 @@ func (a *App) AddSubscription(name string, url string) ([]models.Node, error) {
 		Expire:      fetchRes.Expire,
 		HasUserInfo: fetchRes.HasUserInfo,
 	}
-	subsList = append(subsList, newSub)
-	_ = a.storage.SaveSubscriptions(subsList)
-
-	// Merge into all nodes
-	allNodes := a.storage.LoadNodes()
-	allNodes = append(allNodes, fetchRes.Nodes...)
-	_ = a.storage.SaveNodes(allNodes)
+	if err := a.storage.UpdateSubscriptions(func(list []models.Subscription) []models.Subscription {
+		return append(list, newSub)
+	}); err != nil {
+		return nil, err
+	}
+	if err := a.storage.UpdateNodes(func(nodes []models.Node) []models.Node {
+		return append(nodes, fetchRes.Nodes...)
+	}); err != nil {
+		return nil, err
+	}
 
 	return fetchRes.Nodes, nil
 }
@@ -834,64 +732,67 @@ func (a *App) RefreshSubscription(id string) ([]models.Node, error) {
 		return nil, err
 	}
 
-	// Reload fresh subscriptions after network I/O so concurrent adds/deletes are preserved
-	freshSubs := a.storage.LoadSubscriptions()
-	targetIdx := -1
-	for i := range freshSubs {
-		if freshSubs[i].ID == id {
-			targetIdx = i
-			break
+	// Apply to the current lists: they may have changed while the subscription was downloading
+	stillExists := false
+	_ = a.storage.UpdateSubscriptions(func(list []models.Subscription) []models.Subscription {
+		for i := range list {
+			if list[i].ID != id {
+				continue
+			}
+			stillExists = true
+			list[i].UpdatedAt = time.Now().Format("02.01 15:04")
+			list[i].Count = len(fetchRes.Nodes)
+			list[i].Upload = fetchRes.Upload
+			list[i].Download = fetchRes.Download
+			list[i].Total = fetchRes.Total
+			list[i].Expire = fetchRes.Expire
+			list[i].HasUserInfo = fetchRes.HasUserInfo
 		}
-	}
-	if targetIdx == -1 {
+		return list
+	})
+	if !stillExists {
 		return nil, fmt.Errorf("подписка была удалена")
 	}
 
-	freshSubs[targetIdx].UpdatedAt = time.Now().Format("02.01 15:04")
-	freshSubs[targetIdx].Count = len(fetchRes.Nodes)
-	freshSubs[targetIdx].Upload = fetchRes.Upload
-	freshSubs[targetIdx].Download = fetchRes.Download
-	freshSubs[targetIdx].Total = fetchRes.Total
-	freshSubs[targetIdx].Expire = fetchRes.Expire
-	freshSubs[targetIdx].HasUserInfo = fetchRes.HasUserInfo
-	_ = a.storage.SaveSubscriptions(freshSubs)
-
-	// Replace nodes for this sub while preserving measured pings
-	allNodes := a.storage.LoadNodes()
-	oldPings := make(map[string]int, len(allNodes)*2)
-	for _, n := range allNodes {
-		if n.Ping > 0 {
-			oldPings[n.ID] = n.Ping
-			oldPings[fmt.Sprintf("%s:%s:%d", n.Protocol, n.Server, n.Port)] = n.Ping
-		}
-	}
-	for i := range fetchRes.Nodes {
-		fn := &fetchRes.Nodes[i]
-		if p, ok := oldPings[fn.ID]; ok {
-			fn.Ping = p
-		} else if p, ok := oldPings[fmt.Sprintf("%s:%s:%d", fn.Protocol, fn.Server, fn.Port)]; ok {
-			fn.Ping = p
-		}
-	}
-
-	// Remember previous active node metadata before replacing subscription nodes
 	a.mu.RLock()
 	curID := a.activeNodeID
 	a.mu.RUnlock()
-	var prevActiveCopy *models.Node
-	if prev := findNodeByID(allNodes, curID); prev != nil {
-		c := *prev
-		prevActiveCopy = &c
-	}
 
+	var prevActiveCopy *models.Node
 	var preserved []models.Node
-	for _, n := range allNodes {
-		if n.SubscriptionID != id {
-			preserved = append(preserved, n)
+	if err := a.storage.UpdateNodes(func(allNodes []models.Node) []models.Node {
+		// Replace nodes for this sub while preserving measured pings
+		oldPings := make(map[string]int, len(allNodes)*2)
+		for _, n := range allNodes {
+			if n.Ping > 0 {
+				oldPings[n.ID] = n.Ping
+				oldPings[fmt.Sprintf("%s:%s:%d", n.Protocol, n.Server, n.Port)] = n.Ping
+			}
 		}
+		for i := range fetchRes.Nodes {
+			fn := &fetchRes.Nodes[i]
+			if p, ok := oldPings[fn.ID]; ok {
+				fn.Ping = p
+			} else if p, ok := oldPings[fmt.Sprintf("%s:%s:%d", fn.Protocol, fn.Server, fn.Port)]; ok {
+				fn.Ping = p
+			}
+		}
+
+		// Remember previous active node metadata before replacing subscription nodes
+		if prev := findNodeByID(allNodes, curID); prev != nil {
+			c := *prev
+			prevActiveCopy = &c
+		}
+		for _, n := range allNodes {
+			if n.SubscriptionID != id {
+				preserved = append(preserved, n)
+			}
+		}
+		preserved = append(preserved, fetchRes.Nodes...)
+		return preserved
+	}); err != nil {
+		return nil, err
 	}
-	preserved = append(preserved, fetchRes.Nodes...)
-	_ = a.storage.SaveNodes(preserved)
 
 	// Reconcile activeNodeID: exact/prefix match -> same-name in refreshed sub -> first node in refreshed sub -> preserved[0]
 	a.mu.Lock()
@@ -919,9 +820,7 @@ func (a *App) RefreshSubscription(id string) ([]models.Node, error) {
 	}
 	a.mu.Unlock()
 	if idChanged {
-		s := a.storage.LoadSettings()
-		s.ActiveNodeID = newActiveID
-		_ = a.storage.SaveSettings(s)
+		_ = a.saveActiveNodeID(newActiveID)
 	}
 
 	effectiveID := curID
@@ -955,22 +854,18 @@ func (a *App) RefreshAllSubscriptions() ([]models.Node, error) {
 }
 
 func (a *App) DeleteSubscription(id string) error {
-	subsList := a.storage.LoadSubscriptions()
-	updatedSubs := make([]models.Subscription, 0)
-	for _, s := range subsList {
-		if s.ID != id {
-			updatedSubs = append(updatedSubs, s)
-		}
-	}
-	_ = a.storage.SaveSubscriptions(updatedSubs)
-
-	allNodes := a.storage.LoadNodes()
+	_ = a.storage.UpdateSubscriptions(func(list []models.Subscription) []models.Subscription {
+		return slices.DeleteFunc(list, func(s models.Subscription) bool { return s.ID == id })
+	})
 	preserved := make([]models.Node, 0)
-	for _, n := range allNodes {
-		if n.SubscriptionID != id {
-			preserved = append(preserved, n)
+	err := a.storage.UpdateNodes(func(nodes []models.Node) []models.Node {
+		for _, n := range nodes {
+			if n.SubscriptionID != id {
+				preserved = append(preserved, n)
+			}
 		}
-	}
+		return preserved
+	})
 
 	a.mu.Lock()
 	foundActive := false
@@ -986,13 +881,10 @@ func (a *App) DeleteSubscription(id string) error {
 		} else {
 			a.activeNodeID = ""
 		}
-		s := a.storage.LoadSettings()
-		s.ActiveNodeID = a.activeNodeID
-		_ = a.storage.SaveSettings(s)
+		_ = a.saveActiveNodeID(a.activeNodeID)
 	}
 	a.mu.Unlock()
 
-	err := a.storage.SaveNodes(preserved)
 	if len(preserved) == 0 && a.controller.IsRunning() {
 		_, _, _ = a.ToggleVPN(false)
 	} else if !foundActive && len(preserved) > 0 && a.controller.IsRunning() {
@@ -1163,8 +1055,30 @@ func (a *App) GetCustomLists() []models.CustomList {
 }
 
 func (a *App) ToggleSmartRule(key string, val bool) error {
-	s := a.storage.LoadSettings()
+	if key == "auto_start" {
+		if err := autostart.Sync(val); err != nil {
+			return err
+		}
+	}
 	needsReload := false
+	err := a.storage.UpdateSettings(func(s *models.Settings) { needsReload = applySmartRule(s, key, val) })
+	if err != nil {
+		return err
+	}
+	if key == "privacy_blur" || key == "warp_detour" {
+		a.updateTrayStatus()
+	}
+	if needsReload {
+		a.scheduleConfigReload()
+	}
+	if key == "kill_switch" && !val {
+		a.releaseGuardIfIdle()
+	}
+	return nil
+}
+
+// applySmartRule sets one boolean setting and reports whether the running config depends on it.
+func applySmartRule(s *models.Settings, key string, val bool) (needsReload bool) {
 	switch key {
 	case "bypass_ru":
 		s.BypassRU = val
@@ -1175,9 +1089,6 @@ func (a *App) ToggleSmartRule(key string, val bool) error {
 	case "privacy_blur":
 		s.PrivacyBlur = val
 	case "auto_start":
-		if err := autostart.Sync(val); err != nil {
-			return err
-		}
 		s.AutoStart = val
 	case "minimize_to_tray":
 		s.MinimizeToTray = val
@@ -1198,19 +1109,8 @@ func (a *App) ToggleSmartRule(key string, val bool) error {
 		needsReload = true
 	case "auto_update_subs":
 		s.AutoUpdateSubs = val
-	default:
-		// Fallback for any other boolean key
 	}
-	err := a.storage.SaveSettings(s)
-	if err == nil {
-		if key == "privacy_blur" || key == "warp_detour" {
-			a.updateTrayStatus()
-		}
-		if needsReload {
-			a.scheduleConfigReload()
-		}
-	}
-	return err
+	return needsReload
 }
 
 type presetDef struct {
@@ -1614,7 +1514,9 @@ func (a *App) reloadIfRunning(gen uint64) {
 	if stale || a.controller == nil || !a.controller.IsRunning() {
 		return
 	}
-	_, _, _ = a.toggleVPNLocked(true)
+	if _, msg, err := a.toggleVPNLocked(true); err != nil {
+		a.notifyUser(msg)
+	}
 }
 
 // UpdateCustomList replaces a list's name, action and rules. For lists with a URL,
@@ -1729,6 +1631,7 @@ func (a *App) toggleVPNLocked(enabled bool) (bool, string, error) {
 		if err := a.controller.Stop(); err != nil {
 			return false, err.Error(), err
 		}
+		a.releaseGuardLocked()
 		return false, "Отключено", nil
 	}
 
@@ -1752,7 +1655,7 @@ func (a *App) toggleVPNLocked(enabled bool) (bool, string, error) {
 		a.activeNodeID = activeNode.ID
 		a.mu.Unlock()
 		settings.ActiveNodeID = activeNode.ID
-		_ = a.storage.SaveSettings(settings)
+		_ = a.saveActiveNodeID(activeNode.ID)
 	}
 
 	rules := a.storage.LoadRules()
@@ -1774,8 +1677,7 @@ func (a *App) toggleVPNLocked(enabled bool) (bool, string, error) {
 			genNode, genErr := warp.GenerateWarp("AmneziaWG")
 			if genErr == nil && genNode != nil {
 				warpNode = genNode
-				nodes = append(nodes, *genNode)
-				_ = a.storage.SaveNodes(nodes)
+				_ = a.storage.UpdateNodes(func(list []models.Node) []models.Node { return append(list, *genNode) })
 			}
 		}
 		a.builder.SetWarpNode(warpNode)
@@ -1783,6 +1685,7 @@ func (a *App) toggleVPNLocked(enabled bool) (bool, string, error) {
 		a.builder.SetWarpNode(nil)
 	}
 
+	hasIPv6 := singbox.HostHasIPv6()
 	configBytes, err := a.builder.GenerateConfig(settings.SplitMode, rules, activeNode, settings)
 	if err != nil {
 		return false, fmt.Sprintf("Ошибка конфигурации: %v", err), err
@@ -1791,8 +1694,28 @@ func (a *App) toggleVPNLocked(enabled bool) (bool, string, error) {
 	if a.coreReady != nil {
 		<-a.coreReady
 	}
+	if a.coreErr != nil {
+		return false, a.coreErr.Error(), a.coreErr
+	}
+
+	// The block goes up before the core (re)starts, so there is no unprotected moment.
+	wasGuarded := a.guard != nil
+	if settings.KillSwitch && settings.SplitMode != "direct" {
+		if err := a.engageGuardLocked(settings); err != nil {
+			return false, err.Error(), err
+		}
+	}
 	if err := a.controller.Start(configBytes); err != nil {
+		if !wasGuarded {
+			a.releaseGuardLocked()
+		} else if a.guard != nil {
+			err = fmt.Errorf("%w. Kill Switch блокирует интернет: подключитесь снова или выключите его в настройках", err)
+		}
 		return false, fmt.Sprintf("Ошибка запуска sing-box: %v", err), err
+	}
+	a.tunIPv6 = hasIPv6
+	if !settings.KillSwitch || settings.SplitMode == "direct" {
+		a.releaseGuardLocked()
 	}
 
 	// Automatically measure live tunnel latency in background if ping is unknown
@@ -2056,253 +1979,6 @@ func isNewerVersion(latest, current string) bool {
 	return lPat > cPat
 }
 
-func (a *App) CheckUpdate() (*models.UpdateInfo, error) {
-	client := &http.Client{Timeout: 10 * time.Second}
-	req, err := http.NewRequest("GET", "https://api.github.com/repos/zalupacode228/vibe-vpn/releases/latest", nil)
-	if err != nil {
-		return nil, fmt.Errorf("ошибка создания запроса: %w", err)
-	}
-	req.Header.Set("User-Agent", "VibeVPN-Client")
-	req.Header.Set("Accept", "application/vnd.github.v3+json")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("ошибка проверки обновлений: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub API ответил со статусом %d", resp.StatusCode)
-	}
-
-	var rel struct {
-		TagName     string `json:"tag_name"`
-		Name        string `json:"name"`
-		Body        string `json:"body"`
-		PublishedAt string `json:"published_at"`
-		Assets      []struct {
-			Name               string `json:"name"`
-			Size               int64  `json:"size"`
-			BrowserDownloadURL string `json:"browser_download_url"`
-		} `json:"assets"`
-	}
-
-	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
-		return nil, fmt.Errorf("ошибка парсинга ответа GitHub: %w", err)
-	}
-
-	current := AppVersion
-	latest := rel.TagName
-	available := isNewerVersion(latest, current)
-
-	var downloadURL string
-	var assetSize int64
-	for _, asset := range rel.Assets {
-		lowerName := strings.ToLower(asset.Name)
-		if !strings.HasSuffix(lowerName, ".exe") {
-			continue
-		}
-		if downloadURL == "" || strings.Contains(lowerName, "vibevpn") || strings.Contains(lowerName, "vpn") {
-			downloadURL = asset.BrowserDownloadURL
-			assetSize = asset.Size
-			if strings.Contains(lowerName, "vibevpn") {
-				break
-			}
-		}
-	}
-
-	return &models.UpdateInfo{
-		Available:      available,
-		CurrentVersion: current,
-		LatestVersion:  latest,
-		ReleaseNotes:   rel.Body,
-		DownloadURL:    downloadURL,
-		AssetSize:      assetSize,
-		PublishedAt:    rel.PublishedAt,
-	}, nil
-}
-
-func (a *App) DownloadAndApplyUpdate(downloadURL string) error {
-	if downloadURL == "" {
-		return fmt.Errorf("ссылка для скачивания пуста")
-	}
-
-	// Validate update source URL (HTTPS + official GitHub release hosts/repo)
-	parsedURL, err := url.Parse(downloadURL)
-	if err != nil {
-		return fmt.Errorf("некорректная ссылка: %w", err)
-	}
-	if !strings.EqualFold(parsedURL.Scheme, "https") {
-		return fmt.Errorf("обновление разрешено только по HTTPS")
-	}
-	host := strings.ToLower(parsedURL.Hostname())
-	allowedHost := host == "github.com" ||
-		strings.HasSuffix(host, ".github.com") ||
-		host == "githubusercontent.com" ||
-		strings.HasSuffix(host, ".githubusercontent.com")
-	if !allowedHost {
-		return fmt.Errorf("неразрешенный источник обновления: %s", host)
-	}
-	if host == "github.com" && !strings.HasPrefix(strings.ToLower(parsedURL.Path), "/zalupacode228/vibe-vpn/") {
-		return fmt.Errorf("неразрешенный репозиторий обновления")
-	}
-
-	curExe, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("не удалось определить путь к приложению: %w", err)
-	}
-	curExe, err = filepath.EvalSymlinks(curExe)
-	if err != nil {
-		return fmt.Errorf("не удалось разрешить путь к приложению: %w", err)
-	}
-
-	tempExe := filepath.Join(os.TempDir(), fmt.Sprintf("VibeVPN_update_%d.exe", time.Now().UnixNano()))
-	out, err := os.Create(tempExe)
-	if err != nil {
-		return fmt.Errorf("не удалось создать временный файл: %w", err)
-	}
-
-	client := &http.Client{Timeout: 600 * time.Second}
-	req, err := http.NewRequest("GET", downloadURL, nil)
-	if err != nil {
-		out.Close()
-		os.Remove(tempExe)
-		return err
-	}
-	req.Header.Set("User-Agent", "VibeVPN-Client")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		out.Close()
-		os.Remove(tempExe)
-		return fmt.Errorf("ошибка скачивания обновления: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		out.Close()
-		os.Remove(tempExe)
-		return fmt.Errorf("сервер вернул статус %d при скачивании", resp.StatusCode)
-	}
-
-	totalSize := resp.ContentLength
-	var downloaded int64
-	buf := make([]byte, 64*1024)
-	lastReport := time.Now()
-
-	for {
-		n, rErr := resp.Body.Read(buf)
-		if n > 0 {
-			_, wErr := out.Write(buf[:n])
-			if wErr != nil {
-				out.Close()
-				os.Remove(tempExe)
-				return fmt.Errorf("ошибка записи во временный файл: %w", wErr)
-			}
-			downloaded += int64(n)
-
-			if totalSize > 0 && time.Since(lastReport) > 100*time.Millisecond {
-				percent := int(float64(downloaded) / float64(totalSize) * 100)
-				if a.ctx != nil {
-					runtime.EventsEmit(a.ctx, "update:progress", map[string]interface{}{
-						"percent":    percent,
-						"downloaded": downloaded,
-						"total":      totalSize,
-					})
-				}
-				lastReport = time.Now()
-			}
-		}
-		if rErr != nil {
-			if rErr == io.EOF {
-				break
-			}
-			out.Close()
-			os.Remove(tempExe)
-			return fmt.Errorf("ошибка при чтении потока: %w", rErr)
-		}
-	}
-	out.Close()
-
-	if (totalSize > 0 && downloaded != totalSize) || downloaded < 5*1024*1024 {
-		os.Remove(tempExe)
-		return fmt.Errorf("скачанный файл поврежден или неполный (%d байт)", downloaded)
-	}
-
-	header := make([]byte, 2)
-	checkF, err := os.Open(tempExe)
-	if err != nil {
-		os.Remove(tempExe)
-		return fmt.Errorf("ошибка проверки файла: %w", err)
-	}
-	_, _ = io.ReadFull(checkF, header)
-	checkF.Close()
-	if string(header) != "MZ" {
-		os.Remove(tempExe)
-		return fmt.Errorf("скачанный файл не является валидным исполняемым файлом Windows")
-	}
-
-	if a.ctx != nil {
-		runtime.EventsEmit(a.ctx, "update:progress", map[string]interface{}{
-			"percent":    100,
-			"downloaded": downloaded,
-			"total":      downloaded,
-		})
-	}
-
-	// Cancel pending reloads and cleanly close tray & sing-box before replacing binary
-	a.cancelConfigReload()
-
-	a.vpnMu.Lock()
-	a.cancelConfigReload()
-	if a.controller != nil {
-		_ = a.controller.Stop()
-	}
-	a.vpnMu.Unlock()
-	a.closeTray()
-	releaseSingleInstanceMutex()
-
-	// PowerShell script to wait for this process to exit, move new exe over old exe, and start it
-	escapedTemp := strings.ReplaceAll(tempExe, "'", "''")
-	escapedCur := strings.ReplaceAll(curExe, "'", "''")
-	psScript := fmt.Sprintf(`
-Start-Sleep -Milliseconds 600
-$moved = $false
-$attempts = 0
-while ($attempts -lt 40) {
-    try {
-        Move-Item -LiteralPath '%s' -Destination '%s' -Force -ErrorAction Stop
-        $moved = $true
-        break
-    } catch {
-        Start-Sleep -Milliseconds 300
-        $attempts++
-    }
-}
-if (-not $moved) {
-    Remove-Item -LiteralPath '%s' -Force -ErrorAction SilentlyContinue
-}
-Start-Process -FilePath '%s' -ArgumentList '--restart-wait'
-`, escapedTemp, escapedCur, escapedTemp, escapedCur)
-
-	cmd := exec.Command("powershell.exe", "-WindowStyle", "Hidden", "-NoProfile", "-Command", psScript)
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: 0x08000000, // CREATE_NO_WINDOW
-	}
-
-	if err := cmd.Start(); err != nil {
-		tryAcquireSingleInstanceMutex()
-		return fmt.Errorf("не удалось запустить процесс обновления: %w", err)
-	}
-
-	go func() {
-		time.Sleep(300 * time.Millisecond)
-		os.Exit(0)
-	}()
-
-	return nil
-}
-
 // TestWebLatency performs true end-to-end HTTPS 204 connectivity test (via active tunnel outbound when connected)
 func (a *App) TestWebLatency() map[string]interface{} {
 	start := time.Now()
@@ -2354,13 +2030,7 @@ func (a *App) TestWebLatency() map[string]interface{} {
 		}
 		if target != nil {
 			targetID := target.ID
-			for i := range nodes {
-				if nodes[i].ID == targetID {
-					nodes[i].Ping = latency
-					_ = a.storage.SaveNodes(nodes)
-					break
-				}
-			}
+			a.savePings(map[string]int{targetID: latency})
 			a.mu.RLock()
 			stillSame := a.activeNodeID == testedNodeID
 			a.mu.RUnlock()
@@ -2368,9 +2038,7 @@ func (a *App) TestWebLatency() map[string]interface{} {
 				a.mu.Lock()
 				a.activeNodeID = targetID
 				a.mu.Unlock()
-				s := a.storage.LoadSettings()
-				s.ActiveNodeID = targetID
-				_ = a.storage.SaveSettings(s)
+				_ = a.saveActiveNodeID(targetID)
 			}
 		}
 	}
@@ -2392,6 +2060,7 @@ func (a *App) CheckPublicIP() map[string]interface{} {
 	if a.controller.IsRunning() {
 		proxyURL := &url.URL{
 			Scheme: "socks5",
+			User:   url.UserPassword(singbox.ProbeUser, singbox.ProbePass),
 			Host:   fmt.Sprintf("127.0.0.1:%d", singbox.ProbePort),
 		}
 		tr := &http.Transport{
@@ -2538,9 +2207,7 @@ func (a *App) SelectFastestNode() (*models.Node, error) {
 	a.activeNodeID = bestNode.ID
 	a.mu.Unlock()
 
-	settings := a.storage.LoadSettings()
-	settings.ActiveNodeID = bestNode.ID
-	_ = a.storage.SaveSettings(settings)
+	_ = a.saveActiveNodeID(bestNode.ID)
 
 	// If VPN is currently connected, hot-switch with the new active node
 	if a.controller.IsRunning() {
@@ -2561,16 +2228,18 @@ func (a *App) ToggleWarpDetour() (bool, error) {
 	warpToggleMu.Lock()
 	defer warpToggleMu.Unlock()
 
-	settings := a.storage.LoadSettings()
-	settings.WarpDetour = !settings.WarpDetour
-	if err := a.storage.SaveSettings(settings); err != nil {
+	var settings models.Settings
+	if err := a.storage.UpdateSettings(func(s *models.Settings) {
+		s.WarpDetour = !s.WarpDetour
+		settings = *s
+	}); err != nil {
 		return false, err
 	}
 
 	if a.controller.IsRunning() {
 		if _, msg, err := a.ToggleVPN(true); err != nil {
 			settings.WarpDetour = !settings.WarpDetour
-			_ = a.storage.SaveSettings(settings)
+			_ = a.storage.UpdateSettings(func(s *models.Settings) { s.WarpDetour = settings.WarpDetour })
 			a.updateTrayStatus()
 			return settings.WarpDetour, fmt.Errorf("%s", msg)
 		}
@@ -2582,21 +2251,26 @@ func (a *App) ToggleWarpDetour() (bool, error) {
 
 // ToggleKillSwitch toggles leak prevention and strict routing
 func (a *App) ToggleKillSwitch() (bool, error) {
-	settings := a.storage.LoadSettings()
-	settings.KillSwitch = !settings.KillSwitch
-	if err := a.storage.SaveSettings(settings); err != nil {
+	var settings models.Settings
+	if err := a.storage.UpdateSettings(func(s *models.Settings) {
+		s.KillSwitch = !s.KillSwitch
+		settings = *s
+	}); err != nil {
 		return false, err
 	}
 
 	if a.controller.IsRunning() {
 		if _, msg, err := a.ToggleVPN(true); err != nil {
 			settings.KillSwitch = !settings.KillSwitch
-			_ = a.storage.SaveSettings(settings)
+			_ = a.storage.UpdateSettings(func(s *models.Settings) { s.KillSwitch = settings.KillSwitch })
 			a.updateTrayStatus()
 			return settings.KillSwitch, fmt.Errorf("%s", msg)
 		}
 	} else {
 		a.updateTrayStatus()
+	}
+	if !settings.KillSwitch {
+		a.releaseGuardIfIdle()
 	}
 	return settings.KillSwitch, nil
 }
@@ -2705,9 +2379,7 @@ func (a *App) ImportProfile() (string, error) {
 		a.mu.Lock()
 		a.activeNodeID = newID
 		a.mu.Unlock()
-		s := a.storage.LoadSettings()
-		s.ActiveNodeID = newID
-		_ = a.storage.SaveSettings(s)
+		_ = a.saveActiveNodeID(newID)
 	} else if len(nodes) == 0 {
 		a.mu.Lock()
 		a.activeNodeID = ""
@@ -2715,6 +2387,9 @@ func (a *App) ImportProfile() (string, error) {
 	}
 
 	newSettings := a.storage.LoadSettings()
+	if !newSettings.KillSwitch {
+		a.releaseGuardIfIdle()
+	}
 	if oldSettings.AutoStart != newSettings.AutoStart {
 		_ = autostart.Sync(newSettings.AutoStart)
 	}

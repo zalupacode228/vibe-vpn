@@ -2,6 +2,7 @@ package singbox
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -18,12 +19,13 @@ import (
 	"syscall"
 	"time"
 	"vibe-go/pkg/models"
+	"vibe-go/pkg/procmon"
 )
 
 type Controller struct {
 	mu            sync.Mutex
 	corePath      string
-	configPath    string
+	logPath       string
 	cmd           *exec.Cmd
 	exitCh        chan error
 	logFile       *os.File
@@ -40,28 +42,40 @@ type Controller struct {
 
 func NewController() *Controller {
 	return &Controller{
-		corePath:   resolveCorePath(),
-		configPath: filepath.Join(os.Getenv("APPDATA"), "VPN", "config.json"),
+		logPath:    filepath.Join(os.Getenv("APPDATA"), "VPN", "core.log"),
 		httpClient: &http.Client{Timeout: 3 * time.Second},
 		status:     "Отключено",
 	}
 }
 
+// SetCorePath sets the sing-box binary to run.
+func (c *Controller) SetCorePath(path string) {
+	c.mu.Lock()
+	c.corePath = path
+	c.mu.Unlock()
+}
+
+// CorePath returns the sing-box binary path.
+func (c *Controller) CorePath() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.corePath
+}
+
+// SetOnStateChange registers a callback for an unexpected core exit.
 func (c *Controller) SetOnStateChange(fn func()) {
 	c.mu.Lock()
 	c.onStateChange = fn
 	c.mu.Unlock()
 }
 
-// resolveCorePath is re-run in Start: NewController runs before startup() unpacks the embedded core.
-func resolveCorePath() string {
-	if exe, err := os.Executable(); err == nil {
-		candidate := filepath.Join(filepath.Dir(exe), "assets", "core", "sing-box.exe")
-		if _, err := os.Stat(candidate); err == nil {
-			return candidate
-		}
+// killOrphans stops cores left over from a previous run of this application.
+// It matches the full path, so sing-box processes of other VPN clients are not touched.
+func (c *Controller) killOrphans() {
+	legacy := filepath.Join(os.Getenv("APPDATA"), "VPN", "core", "sing-box.exe") // used up to v1.2.4
+	if procmon.KillByPath(c.corePath, legacy) > 0 {
+		time.Sleep(100 * time.Millisecond)
 	}
-	return filepath.Join(os.Getenv("APPDATA"), "VPN", "core", "sing-box.exe")
 }
 
 func (c *Controller) Start(configBytes []byte) error {
@@ -72,33 +86,25 @@ func (c *Controller) Start(configBytes []byte) error {
 		_ = c.stopInternal()
 	}
 
-	// Terminate any previous or orphaned sing-box instances
-	killCmd := exec.Command("taskkill", "/F", "/IM", "sing-box.exe")
-	killCmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
-	_ = killCmd.Run()
-	time.Sleep(100 * time.Millisecond)
-
-	// Ensure config directory exists and write config
-	cfgDir := filepath.Dir(c.configPath)
-	_ = os.MkdirAll(cfgDir, 0755)
-	if err := os.WriteFile(c.configPath, configBytes, 0644); err != nil {
-		return fmt.Errorf("failed to write config: %w", err)
-	}
+	c.killOrphans()
 
 	// Verify sing-box binary exists
-	c.corePath = resolveCorePath()
 	if _, err := os.Stat(c.corePath); err != nil {
 		return fmt.Errorf("sing-box binary not found at %s", c.corePath)
 	}
 
 	coreDir := filepath.Dir(c.corePath)
-	logPath := filepath.Join(cfgDir, "core.log")
+	logPath := c.logPath
+	_ = os.MkdirAll(filepath.Dir(logPath), 0755)
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC|os.O_APPEND, 0666)
 	if err != nil {
 		logFile = nil
 	}
 
-	cmd := exec.Command(c.corePath, "run", "-c", c.configPath)
+	// The config is passed through stdin: it contains keys, and a file in a user-writable folder
+	// could be swapped before the elevated core reads it.
+	cmd := exec.Command(c.corePath, "run", "-c", "stdin")
+	cmd.Stdin = bytes.NewReader(configBytes)
 	cmd.Dir = coreDir
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CreationFlags: 0x08000000, // CREATE_NO_WINDOW
@@ -216,9 +222,7 @@ func (c *Controller) stopInternal() error {
 		c.logFile = nil
 	}
 
-	killCmd := exec.Command("taskkill", "/F", "/IM", "sing-box.exe")
-	killCmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000}
-	_ = killCmd.Run()
+	c.killOrphans()
 
 	c.isRunning = false
 	c.status = "Отключено"
@@ -553,15 +557,11 @@ func (c *Controller) GetLogs(maxLines int) string {
 	if maxLines <= 0 {
 		maxLines = 250
 	}
-	cfgDir := filepath.Dir(c.configPath)
-	logPath := filepath.Join(cfgDir, "core.log")
-	return readLastLines(logPath, maxLines)
+	return readLastLines(c.logPath, maxLines)
 }
 
 func (c *Controller) ClearLogs() error {
-	cfgDir := filepath.Dir(c.configPath)
-	logPath := filepath.Join(cfgDir, "core.log")
-	f, err := os.OpenFile(logPath, os.O_WRONLY|os.O_TRUNC, 0644)
+	f, err := os.OpenFile(c.logPath, os.O_WRONLY|os.O_TRUNC, 0644)
 	if err != nil {
 		return nil
 	}
@@ -577,14 +577,6 @@ func isNoiseLogLine(line string) bool {
 		strings.Contains(line, "dns: bad question") ||
 		strings.Contains(line, "dns: overflow unpacking") ||
 		strings.Contains(line, "dns: bad rdata") {
-		return true
-	}
-
-	// Security path permission notice when running elevated from AppData
-	if strings.Contains(line, "lxd: running elevated from") ||
-		strings.Contains(line, "must not be writable by a non-administrative principal") ||
-		strings.Contains(line, "starting anyway; the service would refuse this binary") ||
-		strings.Contains(line, "sing-box lxd --service=install") {
 		return true
 	}
 

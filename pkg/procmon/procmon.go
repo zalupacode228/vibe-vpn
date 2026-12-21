@@ -1,6 +1,7 @@
 package procmon
 
 import (
+	"path/filepath"
 	"sort"
 	"strings"
 	"syscall"
@@ -267,4 +268,50 @@ func KillConflictingVPNs() error {
 	}
 
 	return nil
+}
+
+// KillByPath terminates processes whose executable is one of the given full paths and returns how many were stopped.
+func KillByPath(paths ...string) int {
+	targets := make(map[string]bool, len(paths))
+	names := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		clean := strings.ToLower(filepath.Clean(p))
+		targets[clean] = true
+		names[filepath.Base(clean)] = true
+	}
+	if len(targets) == 0 {
+		return 0
+	}
+
+	snapshot, _, _ := procCreateToolhelp32Snapshot.Call(TH32CS_SNAPPROCESS, 0)
+	if snapshot == uintptr(syscall.InvalidHandle) {
+		return 0
+	}
+	defer procCloseHandle.Call(snapshot)
+
+	var entry PROCESSENTRY32W
+	entry.DwSize = uint32(unsafe.Sizeof(entry))
+	ret, _, _ := procProcess32FirstW.Call(snapshot, uintptr(unsafe.Pointer(&entry)))
+
+	killed := 0
+	for ; ret != 0; ret, _, _ = procProcess32NextW.Call(snapshot, uintptr(unsafe.Pointer(&entry))) {
+		if !names[strings.ToLower(syscall.UTF16ToString(entry.SzExeFile[:]))] {
+			continue
+		}
+		if !targets[strings.ToLower(filepath.Clean(getProcessPath(entry.Th32ProcessID)))] {
+			continue
+		}
+		hProc, _, _ := procOpenProcess.Call(PROCESS_TERMINATE, 0, uintptr(entry.Th32ProcessID))
+		if hProc == 0 {
+			continue
+		}
+		if ok, _, _ := procTerminateProcess.Call(hProc, 1); ok != 0 {
+			killed++
+		}
+		procCloseHandle.Call(hProc)
+	}
+	return killed
 }

@@ -2,8 +2,10 @@ package subs
 
 import (
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -107,5 +109,46 @@ func TestFetchAndParseBOMAndDedup(t *testing.T) {
 	}
 	if len(resPlain.Nodes) != 2 {
 		t.Fatalf("Expected 2 nodes from BOM plaintext, got %d: %+v", len(resPlain.Nodes), resPlain.Nodes)
+	}
+}
+
+func TestFetchWithoutNodesIsAnError(t *testing.T) {
+	for _, body := range []string{"", "<html>maintenance</html>", "proxies:\n  - {name: a, type: vless}\n"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(body))
+		}))
+		_, err := FetchAndParse(srv.URL, "s", "n", "", "")
+		srv.Close()
+		if !errors.Is(err, ErrNoNodes) {
+			t.Errorf("body %q: err = %v, want ErrNoNodes", body, err)
+		}
+	}
+}
+
+func TestHWIDStaysOnSubscriptionHost(t *testing.T) {
+	got := map[string]string{}
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		got[r.URL.Path] = r.Header.Get("X-HWID") + r.Header.Get("HWID") + r.Header.Get("Device-Id") + r.Header.Get("X-Device-Id")
+		if target := r.URL.Query().Get("to"); target != "" {
+			http.Redirect(w, r, target, http.StatusFound)
+			return
+		}
+		_, _ = w.Write([]byte("trojan://pw@a.example.com:443#A"))
+	}
+	srv := httptest.NewServer(http.HandlerFunc(handler))
+	defer srv.Close()
+
+	if _, err := FetchAndParse(srv.URL+"/a?to=/same", "s", "n", "", "id"); err != nil {
+		t.Fatal(err)
+	}
+	other := strings.Replace(srv.URL, "127.0.0.1", "localhost", 1) + "/other"
+	if _, err := FetchAndParse(srv.URL+"/b?to="+other, "s", "n", "", "id"); err != nil {
+		t.Fatal(err)
+	}
+	if got["/same"] != "idididid" {
+		t.Errorf("same host lost the device ID: %q", got["/same"])
+	}
+	if v, visited := got["/other"]; !visited || v != "" {
+		t.Errorf("another host: visited=%v, device ID=%q", visited, v)
 	}
 }

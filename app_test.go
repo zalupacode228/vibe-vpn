@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -85,43 +86,131 @@ func TestFindNodeByIDReconcilesHashChange(t *testing.T) {
 	}
 }
 
-func TestUnpackEmbeddedCoreGzipAndFastPath(t *testing.T) {
-	tmpDir := t.TempDir()
-	a := &App{
-		storage:    storage.NewStorageWithDir(tmpDir),
-		controller: singbox.NewController(),
-		coreReady:  make(chan struct{}),
+func TestUnpackCoreVerifiesAndRepairs(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "core")
+	if err := unpackCore(dir); err != nil {
+		t.Fatal(err)
 	}
-	a.unpackEmbeddedCore()
-
-	coreExe := filepath.Join(tmpDir, "core", "sing-box.exe")
-	wintunDll := filepath.Join(tmpDir, "core", "wintun.dll")
-	verFile := filepath.Join(tmpDir, "core", ".core_version")
-
-	st1, err := os.Stat(coreExe)
-	if err != nil || st1.Size() < 10*1024*1024 {
-		t.Fatalf("sing-box.exe unpack failed: err=%v info=%v", err, st1)
-	}
-	if stDll, err := os.Stat(wintunDll); err != nil || stDll.Size() == 0 {
-		t.Fatalf("wintun.dll unpack failed: err=%v", err)
-	}
-	verBytes, err := os.ReadFile(verFile)
-	if err != nil || strings.TrimSpace(string(verBytes)) != AppVersion {
-		t.Fatalf("unexpected .core_version=%q err=%v", string(verBytes), err)
-	}
-
+	coreExe := filepath.Join(dir, "sing-box.exe")
 	out, err := exec.Command(coreExe, "version").CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "sing-box version") {
-		t.Fatalf("unpacked sing-box.exe failed version check: err=%v out=%s", err, string(out))
+		t.Fatalf("unpacked sing-box.exe failed version check: err=%v out=%s", err, out)
 	}
 
-	// Second call must hit O(1) ISIZE fast path and keep file untouched
-	modBefore := st1.ModTime()
-	a.coreReady = make(chan struct{})
-	a.unpackEmbeddedCore()
-	st2, err := os.Stat(coreExe)
-	if err != nil || !st2.ModTime().Equal(modBefore) {
-		t.Fatalf("expected fast-path no rewrite, modBefore=%v modAfter=%v err=%v", modBefore, st2.ModTime(), err)
+	// Intact files are not rewritten
+	before, err := os.Stat(coreExe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unpackCore(dir); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(coreExe)
+	if err != nil || !after.ModTime().Equal(before.ModTime()) {
+		t.Fatalf("intact core was rewritten (err=%v)", err)
+	}
+
+	// A replacement of the same size must be detected and overwritten
+	dll := filepath.Join(dir, "wintun.dll")
+	want, err := os.ReadFile(dll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dll, make([]byte, len(want)), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := unpackCore(dir); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(dll); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("tampered file was not restored (err=%v)", err)
+	}
+}
+
+func TestRefreshKeepsNodesWhenServerReturnsNoNodes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("<html>maintenance</html>"))
+	}))
+	defer srv.Close()
+
+	st := storage.NewStorageWithDir(t.TempDir())
+	_ = st.SaveSubscriptions([]models.Subscription{{ID: "s1", Name: "Sub", URL: srv.URL}})
+	_ = st.SaveNodes([]models.Node{{ID: "n1", SubscriptionID: "s1", Server: "1.1.1.1", Port: 443}})
+	a := &App{storage: st, controller: singbox.NewController(), activeNodeID: "n1"}
+
+	if _, err := a.RefreshSubscription("s1"); err == nil {
+		t.Fatal("expected an error for a response without nodes")
+	}
+	if nodes := st.LoadNodes(); len(nodes) != 1 || nodes[0].ID != "n1" {
+		t.Fatalf("existing nodes were lost: %+v", nodes)
+	}
+}
+
+func TestRefreshReplacesOnlyOwnNodesAndKeepsPing(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("trojan://pw@new.example.com:443#New\ntrojan://pw2@old.example.com:443#Old\n"))
+	}))
+	defer srv.Close()
+
+	st := storage.NewStorageWithDir(t.TempDir())
+	_ = st.SaveSubscriptions([]models.Subscription{{ID: "s1", Name: "Sub", URL: srv.URL}})
+	_ = st.SaveNodes([]models.Node{
+		{ID: "manual", Server: "9.9.9.9", Port: 443},
+		{ID: "trojan_old.example.com_443_deadbeef", Protocol: "trojan", SubscriptionID: "s1", Server: "old.example.com", Port: 443, Ping: 55},
+	})
+	a := &App{storage: st, controller: singbox.NewController(), activeNodeID: "manual"}
+	if _, err := a.RefreshSubscription("s1"); err != nil {
+		t.Fatal(err)
+	}
+	nodes := st.LoadNodes()
+	if len(nodes) != 3 || nodes[0].ID != "manual" {
+		t.Fatalf("unexpected nodes: %+v", nodes)
+	}
+	for _, n := range nodes {
+		if n.Server == "old.example.com" && n.Ping != 55 {
+			t.Errorf("ping was lost: %+v", n)
+		}
+	}
+	if subs := st.LoadSubscriptions(); subs[0].Count != 2 {
+		t.Errorf("subscription count = %d, want 2", subs[0].Count)
+	}
+}
+
+func TestDeleteNodeSwitchesActive(t *testing.T) {
+	st := storage.NewStorageWithDir(t.TempDir())
+	_ = st.SaveNodes([]models.Node{{ID: "a"}, {ID: "b"}})
+	a := &App{storage: st, controller: singbox.NewController(), activeNodeID: "a"}
+	if err := a.DeleteNode("a"); err != nil {
+		t.Fatal(err)
+	}
+	if a.activeNodeID != "b" || st.LoadSettings().ActiveNodeID != "b" || len(st.LoadNodes()) != 1 {
+		t.Fatalf("active=%q saved=%q nodes=%+v", a.activeNodeID, st.LoadSettings().ActiveNodeID, st.LoadNodes())
+	}
+}
+
+func TestApplySmartRule(t *testing.T) {
+	var s models.Settings
+	if !applySmartRule(&s, "kill_switch", true) || !s.KillSwitch {
+		t.Error("kill_switch must be saved and reload the config")
+	}
+	if applySmartRule(&s, "privacy_blur", true) || !s.PrivacyBlur {
+		t.Error("privacy_blur must be saved without a reload")
+	}
+}
+
+func TestUpdateAssetAndDigest(t *testing.T) {
+	asset := pickExeAsset([]releaseAsset{{Name: "notes.txt"}, {Name: "VPN.exe"}, {Name: "VibeVPN-v2-Windows-x64.exe"}})
+	if asset == nil || asset.Name != "VibeVPN-v2-Windows-x64.exe" {
+		t.Fatalf("picked %+v", asset)
+	}
+	sum := strings.Repeat("ab", 32)
+	if got, err := parseDigest("sha256:" + sum); err != nil || got != sum {
+		t.Errorf("got %q, %v", got, err)
+	}
+	for _, bad := range []string{"", sum, "sha256:", "sha256:zz", "md5:" + sum} {
+		if _, err := parseDigest(bad); err == nil {
+			t.Errorf("digest %q accepted", bad)
+		}
 	}
 }
 

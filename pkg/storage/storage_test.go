@@ -1,9 +1,11 @@
 package storage
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"vibe-go/pkg/models"
 )
@@ -126,5 +128,42 @@ func TestStorageCacheIsolationAndInvalidation(t *testing.T) {
 	third := s.LoadNodes()
 	if len(third) != 1 || third[0].Ping != 25 {
 		t.Fatalf("expected updated cache after SaveNodes, got %+v", third)
+	}
+}
+
+func TestConcurrentUpdatesAreNotLost(t *testing.T) {
+	st := NewStorageWithDir(t.TempDir())
+	const n = 20
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := st.UpdateNodes(func(nodes []models.Node) []models.Node {
+				return append(nodes, models.Node{ID: fmt.Sprint(i)})
+			}); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := len(st.LoadNodes()); got != n {
+		t.Fatalf("got %d nodes, want %d", got, n)
+	}
+}
+
+func TestDamagedNodesFileFallsBackToMirror(t *testing.T) {
+	dir := t.TempDir()
+	if err := NewStorageWithDir(dir).SaveNodes([]models.Node{{ID: "n1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "nodes.json"), []byte("{broken"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if nodes := NewStorageWithDir(dir).LoadNodes(); len(nodes) != 1 || nodes[0].ID != "n1" {
+		t.Fatalf("nodes not recovered: %+v", nodes)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "nodes.json.corrupt")); err != nil {
+		t.Errorf("damaged file was not kept: %v", err)
 	}
 }

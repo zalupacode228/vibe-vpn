@@ -6,17 +6,20 @@ import (
 )
 
 func TestPingAll(t *testing.T) {
+	if testing.Short() {
+		t.Skip("needs internet access and ICMP")
+	}
 	nodes := []models.Node{
 		{
 			ID:       "xhttp",
-			Server:   "panel.example.com",
+			Server:   "1.1.1.1",
 			Port:     443,
 			Protocol: "vless",
 			Security: "reality",
 		},
 		{
 			ID:       "hysteria",
-			Server:   "panel.example.com",
+			Server:   "1.1.1.1",
 			Port:     8443,
 			Protocol: "hysteria2",
 		},

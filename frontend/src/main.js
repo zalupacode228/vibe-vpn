@@ -3672,7 +3672,7 @@ async function initApp() {
 
     EventsOn('tray:error', (msg) => {
       if (msg) {
-        showToast(String(msg));
+        showToast(String(msg), 6000);
       }
     });
 

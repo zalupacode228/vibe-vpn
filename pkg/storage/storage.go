@@ -59,6 +59,10 @@ func (s *Storage) LoadSettings() models.Settings {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.loadSettingsLocked()
+}
+
+func (s *Storage) loadSettingsLocked() models.Settings {
 	if s.settingsCache != nil {
 		return *s.settingsCache
 	}
@@ -126,6 +130,20 @@ func (s *Storage) LoadSettings() models.Settings {
 func (s *Storage) SaveSettings(settings models.Settings) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.saveSettingsLocked(settings)
+}
+
+// UpdateSettings changes settings atomically: no other write can happen between the read and the save.
+// fn must not call other Storage methods.
+func (s *Storage) UpdateSettings(fn func(*models.Settings)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	settings := s.loadSettingsLocked()
+	fn(&settings)
+	return s.saveSettingsLocked(settings)
+}
+
+func (s *Storage) saveSettingsLocked(settings models.Settings) error {
 	s.settingsCache = nil
 
 	// Read existing map to keep other properties untouched
@@ -186,25 +204,30 @@ func (s *Storage) LoadNodes() []models.Node {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.loadNodesLocked()
+}
+
+func (s *Storage) loadNodesLocked() []models.Node {
 	if s.nodesCached {
 		return cloneNodesSlice(s.nodesCache)
 	}
 
-	data, err := os.ReadFile(s.nodesPath)
-	if err != nil {
-		data, err = os.ReadFile(filepath.Join(s.appDir, "user_nodes.json"))
+	nodes := []models.Node{}
+	for _, path := range []string{s.nodesPath, filepath.Join(s.appDir, "user_nodes.json")} {
+		data, err := os.ReadFile(path)
 		if err != nil {
-			s.nodesCache = []models.Node{}
-			s.nodesCached = true
-			return []models.Node{}
+			continue
 		}
-	}
-	var nodes []models.Node
-	if err := json.Unmarshal(data, &nodes); err != nil {
-		return []models.Node{}
-	}
-	if nodes == nil {
-		nodes = []models.Node{}
+		var parsed []models.Node
+		if err := json.Unmarshal(data, &parsed); err != nil {
+			// Keep the damaged file for manual recovery: the next save would overwrite it.
+			_ = os.WriteFile(path+".corrupt", data, 0600)
+			continue
+		}
+		if parsed != nil {
+			nodes = parsed
+		}
+		break
 	}
 	s.nodesCache = nodes
 	s.nodesCached = true
@@ -214,6 +237,18 @@ func (s *Storage) LoadNodes() []models.Node {
 func (s *Storage) SaveNodes(nodes []models.Node) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.saveNodesLocked(nodes)
+}
+
+// UpdateNodes changes the node list atomically: no other write can happen between the read and the save.
+// fn must not call other Storage methods.
+func (s *Storage) UpdateNodes(fn func([]models.Node) []models.Node) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.saveNodesLocked(fn(s.loadNodesLocked()))
+}
+
+func (s *Storage) saveNodesLocked(nodes []models.Node) error {
 	s.nodesCache = nil
 	s.nodesCached = false
 
@@ -232,7 +267,10 @@ func (s *Storage) SaveNodes(nodes []models.Node) error {
 func (s *Storage) LoadSubscriptions() []models.Subscription {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.loadSubscriptionsLocked()
+}
 
+func (s *Storage) loadSubscriptionsLocked() []models.Subscription {
 	data, err := os.ReadFile(s.subsPath)
 	if err != nil {
 		return []models.Subscription{}
@@ -248,7 +286,17 @@ func (s *Storage) LoadSubscriptions() []models.Subscription {
 func (s *Storage) SaveSubscriptions(subs []models.Subscription) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.saveSubscriptionsLocked(subs)
+}
 
+// UpdateSubscriptions changes subscriptions atomically. fn must not call other Storage methods.
+func (s *Storage) UpdateSubscriptions(fn func([]models.Subscription) []models.Subscription) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.saveSubscriptionsLocked(fn(s.loadSubscriptionsLocked()))
+}
+
+func (s *Storage) saveSubscriptionsLocked(subs []models.Subscription) error {
 	if subs == nil {
 		subs = []models.Subscription{}
 	}
