@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -36,7 +38,7 @@ import (
 	"vibe-go/pkg/warp"
 )
 
-const AppVersion = "v1.2.5"
+const AppVersion = "v1.2.6"
 
 //go:embed assets/core/sing-box.exe.gz assets/core/wintun.dll assets/core/checksums.txt
 var embeddedCore embed.FS
@@ -57,6 +59,11 @@ type App struct {
 	vpnMu        sync.Mutex
 	guard        *killswitch.Guard // active kill switch, protected by vpnMu
 	tunIPv6      bool              // IPv6 availability the running config was built for, protected by vpnMu
+	wantVPN      bool              // the user wants to stay connected, protected by vpnMu
+	lastStart    time.Time         // when the core last started, protected by vpnMu
+	quickCrashes int               // consecutive core crashes soon after a start, protected by vpnMu
+	warpFailed   atomic.Bool       // the running connection works without the requested WARP Detour
+	quitting     atomic.Bool       // the program is closing, not hiding to the tray
 	reloadMu     sync.Mutex
 	reloadTimer  *time.Timer
 	reloadGen    uint64
@@ -169,7 +176,7 @@ func (a *App) startup(ctx context.Context) {
 	settings := a.storage.LoadSettings()
 	if settings.AutoStart {
 		go func() {
-			_ = autostart.Enable()
+			_ = syncAutostart(true) // also updates the task and the copy left by an older version
 		}()
 	}
 	go a.initTrayAsync(settings)
@@ -198,9 +205,7 @@ func (a *App) initTrayAsync(settings models.Settings) {
 			runtime.EventsEmit(a.ctx, "tray:error", msg)
 		}
 	}, a.controller.IsRunning, a.trayStrings, func() {
-		if a.ctx != nil {
-			runtime.Quit(a.ctx)
-		}
+		a.quit()
 	})
 	if err != nil {
 		return
@@ -235,6 +240,7 @@ func (a *App) shutdown(ctx context.Context) {
 	a.vpnMu.Lock()
 	defer a.vpnMu.Unlock()
 	a.cancelConfigReload()
+	a.wantVPN = false
 
 	a.closeTray()
 	if a.controller != nil {
@@ -260,18 +266,31 @@ func (a *App) WindowToggleMax() {
 	}
 }
 
+// WindowClose handles the close button of the window.
 func (a *App) WindowClose() {
-	if a.ctx == nil {
-		return
+	if a.ctx != nil {
+		runtime.Quit(a.ctx) // asks beforeClose first
 	}
-	settings := a.storage.LoadSettings()
-	if settings.MinimizeToTray {
-		runtime.WindowHide(a.ctx)
-		go func() {
-			time.Sleep(300 * time.Millisecond)
-			procmon.TrimMemory()
-		}()
-	} else {
+}
+
+// beforeClose runs for every way of closing the window, including Alt+F4 and the taskbar menu.
+// It returns true to keep the program running in the tray.
+func (a *App) beforeClose(ctx context.Context) bool {
+	if a.quitting.Load() || !a.storage.LoadSettings().MinimizeToTray {
+		return false
+	}
+	runtime.WindowHide(ctx)
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		procmon.TrimMemory()
+	}()
+	return true
+}
+
+// quit closes the program even when closing the window only hides it.
+func (a *App) quit() {
+	a.quitting.Store(true)
+	if a.ctx != nil {
 		runtime.Quit(a.ctx)
 	}
 }
@@ -366,17 +385,18 @@ func (a *App) GetSettings() models.Settings {
 }
 
 func (a *App) SaveSettings(settings models.Settings) error {
-	a.mu.Lock()
-	if settings.ActiveNodeID != "" {
-		a.activeNodeID = settings.ActiveNodeID
-	} else {
-		settings.ActiveNodeID = a.activeNodeID
-	}
-	a.mu.Unlock()
+	// The active node changes only through SetActiveNodeID. The UI sends the whole settings object,
+	// and its copy of the ID may be older than the user's last choice.
+	a.mu.RLock()
+	settings.ActiveNodeID = a.activeNodeID
+	a.mu.RUnlock()
 
 	oldSettings := a.storage.LoadSettings()
+	if err := a.validateSettings(oldSettings, settings); err != nil {
+		return err
+	}
 	if oldSettings.AutoStart != settings.AutoStart {
-		if err := autostart.Sync(settings.AutoStart); err != nil {
+		if err := syncAutostart(settings.AutoStart); err != nil {
 			return err
 		}
 	}
@@ -407,6 +427,27 @@ func (a *App) SaveSettings(settings models.Settings) error {
 		}
 	}
 	return err
+}
+
+// validateSettings rejects values the VPN cannot work with. Only changed fields are checked,
+// so an old bad value does not block saving other settings.
+func (a *App) validateSettings(old, cur models.Settings) error {
+	if cur.RemoteDNS != old.RemoteDNS {
+		if _, err := singbox.ParseDNSServer(cur.RemoteDNS); err != nil {
+			return fmt.Errorf(a.tr("неверный удалённый DNS «%s». Примеры: 1.1.1.1, tls://1.1.1.1, https://1.1.1.1/dns-query",
+				"invalid remote DNS \"%s\". Examples: 1.1.1.1, tls://1.1.1.1, https://1.1.1.1/dns-query"), cur.RemoteDNS)
+		}
+	}
+	if cur.DirectDNS != old.DirectDNS {
+		if _, err := singbox.ParseDNSServer(cur.DirectDNS); err != nil {
+			return fmt.Errorf(a.tr("неверный прямой DNS «%s». Примеры: local, 77.88.8.8, https://77.88.8.8/dns-query",
+				"invalid direct DNS \"%s\". Examples: local, 77.88.8.8, https://77.88.8.8/dns-query"), cur.DirectDNS)
+		}
+	}
+	if cur.MTU != old.MTU && (cur.MTU < 576 || cur.MTU > 1500) {
+		return errors.New(a.tr("MTU должен быть от 576 до 1500", "MTU must be between 576 and 1500"))
+	}
+	return nil
 }
 
 func (a *App) SetTheme(theme string) error {
@@ -455,6 +496,7 @@ func (a *App) saveActiveNodeID(id string) error {
 
 func (a *App) SetActiveNodeID(id string) error {
 	a.mu.Lock()
+	prev := a.activeNodeID
 	a.activeNodeID = id
 	a.mu.Unlock()
 
@@ -465,6 +507,14 @@ func (a *App) SetActiveNodeID(id string) error {
 	// If VPN is currently connected, hot-switch node on the fly!
 	if a.controller.IsRunning() {
 		_, _, err := a.ToggleVPN(true)
+		if err != nil && prev != "" && prev != id && a.controller.IsRunning() {
+			// The new node was refused and the old connection is still up: show the node really in use.
+			a.mu.Lock()
+			a.activeNodeID = prev
+			a.mu.Unlock()
+			_ = a.saveActiveNodeID(prev)
+			a.updateTrayStatus()
+		}
 		return err
 	}
 
@@ -480,7 +530,7 @@ func (a *App) AddManualNode(link string) (*models.Node, error) {
 	}
 	node := subs.ParseNodeLink(link)
 	if node == nil {
-		return nil, fmt.Errorf("не удалось разобрать ссылку узла")
+		return nil, errors.New(a.tr("ссылка не распознана или её протокол не поддерживается", "the link is not recognised or its protocol is not supported"))
 	}
 
 	// Check if exact same node already exists (by content-hashed ID, allowing multiple SNI/UUIDs on same Server:Port)
@@ -519,7 +569,9 @@ func (a *App) GenerateWarp(mode string) (*models.Node, error) {
 		return nil, err
 	}
 
-	_ = a.SetActiveNodeID(node.ID)
+	if err := a.SetActiveNodeID(node.ID); err != nil {
+		a.notifyUser(err.Error()) // the node is saved, only switching to it failed
+	}
 	return node, nil
 }
 
@@ -566,7 +618,9 @@ func (a *App) ImportWarpConfig(content string, customName string) (*models.Node,
 		return nil, err
 	}
 
-	_ = a.SetActiveNodeID(node.ID)
+	if err := a.SetActiveNodeID(node.ID); err != nil {
+		a.notifyUser(err.Error()) // the node is saved, only switching to it failed
+	}
 	return node, nil
 }
 
@@ -664,7 +718,7 @@ func (a *App) AddSubscription(name string, url string) ([]models.Node, error) {
 		return nil, fmt.Errorf("имя и ссылка не могут быть пустыми")
 	}
 
-	subID := fmt.Sprintf("sub_%d", time.Now().Unix())
+	subID := fmt.Sprintf("sub_%d", time.Now().UnixMilli())
 	settings := a.storage.LoadSettings()
 	fetchRes, err := subs.FetchAndParse(url, subID, name, settings.UserAgent, settings.HWID)
 	if err != nil {
@@ -843,14 +897,20 @@ func (a *App) RefreshSubscription(id string) ([]models.Node, error) {
 }
 
 func (a *App) RefreshAllSubscriptions() ([]models.Node, error) {
-	subsList := a.storage.LoadSubscriptions()
-	if len(subsList) == 0 {
-		return a.storage.LoadNodes(), nil
+	_, err := a.refreshSubscriptions(a.storage.LoadSubscriptions())
+	return a.storage.LoadNodes(), err
+}
+
+// refreshSubscriptions updates the given subscriptions and returns those that failed.
+func (a *App) refreshSubscriptions(list []models.Subscription) (failed []models.Subscription, err error) {
+	var errs []error
+	for _, s := range list {
+		if _, err := a.RefreshSubscription(s.ID); err != nil {
+			failed = append(failed, s)
+			errs = append(errs, fmt.Errorf("%s: %w", s.Name, err))
+		}
 	}
-	for _, s := range subsList {
-		_, _ = a.RefreshSubscription(s.ID)
-	}
-	return a.storage.LoadNodes(), nil
+	return failed, errors.Join(errs...)
 }
 
 func (a *App) DeleteSubscription(id string) error {
@@ -922,26 +982,22 @@ func (a *App) GetRunningApps() []models.ProcessInfo {
 }
 
 func (a *App) ToggleAppRule(path string, name string, enabled bool) error {
-	rules := a.storage.LoadRules()
-	found := false
-	for i := range rules {
-		if strings.EqualFold(rules[i].Path, path) || strings.EqualFold(rules[i].Name, name) {
-			rules[i].Enabled = enabled
-			rules[i].IsEnabled = enabled
-			found = true
-			break
+	err := a.storage.UpdateRules(func(rules []models.AppRule) []models.AppRule {
+		for i := range rules {
+			if strings.EqualFold(rules[i].Path, path) || strings.EqualFold(rules[i].Name, name) {
+				rules[i].Enabled = enabled
+				rules[i].IsEnabled = enabled
+				return rules
+			}
 		}
-	}
-	if !found {
-		rules = append(rules, models.AppRule{
+		return append(rules, models.AppRule{
 			Path:      path,
 			Name:      name,
 			Display:   strings.TrimSuffix(name, filepath.Ext(name)),
 			Enabled:   enabled,
 			IsEnabled: enabled,
 		})
-	}
-	err := a.storage.SaveRules(rules)
+	})
 	if err == nil && a.controller != nil && a.controller.IsRunning() {
 		a.scheduleConfigReload()
 	}
@@ -964,28 +1020,22 @@ func (a *App) AddCustomApp(path string) (*models.AppRule, error) {
 		IsCustom:  true,
 	}
 
-	rules := a.storage.LoadRules()
-	for i := range rules {
-		if strings.EqualFold(rules[i].Path, path) {
-			if !rules[i].Enabled || !rules[i].IsEnabled {
+	changed := true
+	if err := a.storage.UpdateRules(func(rules []models.AppRule) []models.AppRule {
+		for i := range rules {
+			if strings.EqualFold(rules[i].Path, path) {
+				changed = !rules[i].Enabled || !rules[i].IsEnabled
 				rules[i].Enabled = true
 				rules[i].IsEnabled = true
-				if err := a.storage.SaveRules(rules); err != nil {
-					return nil, err
-				}
-				if a.controller != nil && a.controller.IsRunning() {
-					a.scheduleConfigReload()
-				}
+				rule = rules[i]
+				return rules
 			}
-			existing := rules[i]
-			return &existing, nil
 		}
-	}
-	rules = append(rules, rule)
-	if err := a.storage.SaveRules(rules); err != nil {
+		return append(rules, rule)
+	}); err != nil {
 		return nil, err
 	}
-	if a.controller != nil && a.controller.IsRunning() {
+	if changed && a.controller != nil && a.controller.IsRunning() {
 		a.scheduleConfigReload()
 	}
 	return &rule, nil
@@ -1031,6 +1081,7 @@ func (a *App) RestartAsAdmin() error {
 	a.closeTray()
 	a.vpnMu.Lock()
 	a.cancelConfigReload()
+	a.wantVPN = false
 	if a.controller != nil {
 		_ = a.controller.Stop()
 	}
@@ -1056,7 +1107,7 @@ func (a *App) GetCustomLists() []models.CustomList {
 
 func (a *App) ToggleSmartRule(key string, val bool) error {
 	if key == "auto_start" {
-		if err := autostart.Sync(val); err != nil {
+		if err := syncAutostart(val); err != nil {
 			return err
 		}
 	}
@@ -1148,22 +1199,12 @@ var legacyPresetURLMap = map[string]string{
 }
 
 func (a *App) AddPresetList(presetKey string) (*models.CustomList, error) {
-	lists := a.storage.LoadCustomLists()
-
 	p, ok := builtinPresets[presetKey]
 	if !ok {
 		return nil, fmt.Errorf("пресет не найден")
 	}
-
-	for _, cl := range lists {
-		if cl.Name == p.Name {
-			return &cl, nil
-		}
-	}
-
-	listID := fmt.Sprintf("preset-%s", presetKey)
-	newItem := models.CustomList{
-		ID:          listID,
+	item := models.CustomList{
+		ID:          fmt.Sprintf("preset-%s", presetKey),
 		Name:        p.Name,
 		URL:         p.URL,
 		Action:      p.Action,
@@ -1172,13 +1213,33 @@ func (a *App) AddPresetList(presetKey string) (*models.CustomList, error) {
 		Count:       len(p.Domains),
 		LastUpdated: "Встроенный набор",
 	}
+	added := true
+	if err := a.storage.UpdateCustomLists(func(lists []models.CustomList) []models.CustomList {
+		for _, cl := range lists {
+			if cl.Name == p.Name || cl.ID == item.ID {
+				item, added = cl, false
+				return lists
+			}
+		}
+		return append(lists, item)
+	}); err != nil {
+		return nil, err
+	}
+	if added {
+		a.scheduleConfigReload()
+	}
+	return &item, nil
+}
 
-	lists = append(lists, newItem)
-	if err := a.storage.SaveCustomLists(lists); err != nil {
+// addList appends a new list and applies it to the running connection.
+func (a *App) addList(item models.CustomList) (*models.CustomList, error) {
+	if err := a.storage.UpdateCustomLists(func(lists []models.CustomList) []models.CustomList {
+		return append(lists, item)
+	}); err != nil {
 		return nil, err
 	}
 	a.scheduleConfigReload()
-	return &newItem, nil
+	return &item, nil
 }
 
 func (a *App) SelectGeoRuleFile() (string, error) {
@@ -1287,51 +1348,63 @@ func (a *App) AddCustomList(name string, urlStr string, action string) (*models.
 		LastUpdated: time.Now().Format("02.01 15:04"),
 	}
 
-	lists := a.storage.LoadCustomLists()
-	lists = append(lists, newItem)
-	if err := a.storage.SaveCustomLists(lists); err != nil {
-		return nil, err
-	}
-	a.scheduleConfigReload()
-	return &newItem, nil
+	return a.addList(newItem)
 }
 
 func (a *App) RefreshAllCustomLists() (int, error) {
-	lists := a.storage.LoadCustomLists()
+	type download struct {
+		url          string // source the rules were taken from
+		domains, ips []string
+	}
+	downloads := map[string]download{}
 	client := &http.Client{Timeout: 15 * time.Second}
-	updatedCount := 0
 
-	for i := range lists {
-		if lists[i].URL == "" {
+	for _, cl := range a.storage.LoadCustomLists() {
+		if cl.URL == "" {
 			continue // manual list: nothing to download
 		}
-		if migrated, ok := legacyPresetURLMap[strings.TrimSpace(lists[i].URL)]; ok {
-			lists[i].URL = migrated
+		source := cl.URL
+		if migrated, ok := legacyPresetURLMap[strings.TrimSpace(source)]; ok {
+			source = migrated
 		}
-
-		combinedText, _, err := fetchListSourceText(client, lists[i].URL)
+		text, _, err := fetchListSourceText(client, source)
 		if err != nil {
 			continue
 		}
 
 		// Preserve seed domains for built-in presets so multi-service domains (e.g. notion.so) stay intact
-		if strings.HasPrefix(lists[i].ID, "preset-") {
-			presetKey := strings.TrimPrefix(lists[i].ID, "preset-")
+		if presetKey, ok := strings.CutPrefix(cl.ID, "preset-"); ok {
 			if p, ok := builtinPresets[presetKey]; ok && len(p.Domains) > 0 {
-				combinedText = strings.Join(p.Domains, "\n") + "\n" + combinedText
+				text = strings.Join(p.Domains, "\n") + "\n" + text
 			}
 		}
+		if domains, ips := parseListLines(text); len(domains) > 0 || len(ips) > 0 {
+			downloads[cl.ID] = download{source, domains, ips}
+		}
+	}
+	if len(downloads) == 0 {
+		return 0, nil
+	}
 
-		domains, ips := parseListLines(combinedText)
-		if len(domains) > 0 || len(ips) > 0 {
-			lists[i].Domains = domains
-			lists[i].IPs = ips
+	// Apply to the current lists: the user may have added, edited or deleted some during the download
+	updatedCount := 0
+	err := a.storage.UpdateCustomLists(func(lists []models.CustomList) []models.CustomList {
+		for i := range lists {
+			d, ok := downloads[lists[i].ID]
+			if !ok {
+				continue
+			}
+			lists[i].URL = d.url
+			lists[i].Domains, lists[i].IPs = d.domains, d.ips
 			lists[i].Count = len(lists[i].AllDomains()) + len(lists[i].AllIPs())
 			lists[i].LastUpdated = time.Now().Format("02.01 15:04")
 			updatedCount++
 		}
+		return lists
+	})
+	if err != nil {
+		return 0, err
 	}
-	_ = a.storage.SaveCustomLists(lists)
 	if updatedCount > 0 {
 		a.scheduleConfigReload()
 	}
@@ -1526,31 +1599,37 @@ func (a *App) UpdateCustomList(id, name, action, content string) (*models.Custom
 	if err != nil {
 		return nil, err
 	}
-	lists := a.storage.LoadCustomLists()
-	for i := range lists {
-		if lists[i].ID != id {
-			continue
+	domains, ips := parseListLines(content)
+	var updated *models.CustomList
+	if err := a.storage.UpdateCustomLists(func(lists []models.CustomList) []models.CustomList {
+		for i := range lists {
+			if lists[i].ID != id {
+				continue
+			}
+			cl := &lists[i]
+			cl.Name, cl.Action = name, action
+			if cl.URL == "" {
+				cl.Domains, cl.IPs = domains, ips
+			} else {
+				cl.ManualDomains, cl.ManualIPs = domains, ips
+			}
+			cl.Count = len(cl.AllDomains()) + len(cl.AllIPs())
+			cl.LastUpdated = time.Now().Format("02.01 15:04")
+			result := *cl
+			updated = &result
+			break
 		}
-		cl := &lists[i]
-		domains, ips := parseListLines(content)
-		cl.Name, cl.Action = name, action
-		if cl.URL == "" {
-			cl.Domains, cl.IPs = domains, ips
-		} else {
-			cl.ManualDomains, cl.ManualIPs = domains, ips
-		}
-		cl.Count = len(cl.AllDomains()) + len(cl.AllIPs())
-		cl.LastUpdated = time.Now().Format("02.01 15:04")
-		if err := a.storage.SaveCustomLists(lists); err != nil {
-			return nil, err
-		}
-		updated := *cl
-		if updated.Enabled {
-			a.scheduleConfigReload()
-		}
-		return &updated, nil
+		return lists
+	}); err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("список не найден")
+	if updated == nil {
+		return nil, fmt.Errorf("список не найден")
+	}
+	if updated.Enabled {
+		a.scheduleConfigReload()
+	}
+	return updated, nil
 }
 
 // CreateManualList creates a list typed by the user, with no URL source.
@@ -1570,25 +1649,21 @@ func (a *App) CreateManualList(name, action, content string) (*models.CustomList
 		Count:       len(domains) + len(ips),
 		LastUpdated: time.Now().Format("02.01 15:04"),
 	}
-	lists := append(a.storage.LoadCustomLists(), newItem)
-	if err := a.storage.SaveCustomLists(lists); err != nil {
-		return nil, err
-	}
-	a.scheduleConfigReload()
-	return &newItem, nil
+	return a.addList(newItem)
 }
 
 func (a *App) ToggleCustomList(id string, enabled bool) error {
-	lists := a.storage.LoadCustomLists()
 	changed := false
-	for i := range lists {
-		if lists[i].ID == id {
-			lists[i].Enabled = enabled
-			changed = true
-			break
+	err := a.storage.UpdateCustomLists(func(lists []models.CustomList) []models.CustomList {
+		for i := range lists {
+			if lists[i].ID == id {
+				lists[i].Enabled = enabled
+				changed = true
+				break
+			}
 		}
-	}
-	err := a.storage.SaveCustomLists(lists)
+		return lists
+	})
 	if err == nil && changed {
 		a.scheduleConfigReload()
 	}
@@ -1596,19 +1671,16 @@ func (a *App) ToggleCustomList(id string, enabled bool) error {
 }
 
 func (a *App) DeleteCustomList(id string) error {
-	lists := a.storage.LoadCustomLists()
-	var updated []models.CustomList
 	wasEnabled := false
-	for _, l := range lists {
-		if l.ID == id {
-			if l.Enabled {
-				wasEnabled = true
+	err := a.storage.UpdateCustomLists(func(lists []models.CustomList) []models.CustomList {
+		return slices.DeleteFunc(lists, func(l models.CustomList) bool {
+			if l.ID != id {
+				return false
 			}
-			continue
-		}
-		updated = append(updated, l)
-	}
-	err := a.storage.SaveCustomLists(updated)
+			wasEnabled = wasEnabled || l.Enabled
+			return true
+		})
+	})
 	if err == nil && wasEnabled {
 		a.scheduleConfigReload()
 	}
@@ -1628,6 +1700,8 @@ func (a *App) toggleVPNLocked(enabled bool) (bool, string, error) {
 	defer a.updateTrayStatus()
 
 	if !enabled {
+		a.wantVPN = false
+		a.quickCrashes = 0
 		if err := a.controller.Stop(); err != nil {
 			return false, err.Error(), err
 		}
@@ -1661,7 +1735,9 @@ func (a *App) toggleVPNLocked(enabled bool) (bool, string, error) {
 	rules := a.storage.LoadRules()
 	settings.CustomLists = a.storage.LoadCustomLists()
 
-	if settings.WarpDetour {
+	wantWarp := settings.WarpDetour && settings.SplitMode != "direct" && singbox.SupportsWarpDetour(activeNode)
+	var warpErr error
+	if wantWarp {
 		var warpNode *models.Node
 		for _, n := range nodes {
 			proto := strings.ToLower(strings.TrimSpace(n.Protocol))
@@ -1678,6 +1754,8 @@ func (a *App) toggleVPNLocked(enabled bool) (bool, string, error) {
 			if genErr == nil && genNode != nil {
 				warpNode = genNode
 				_ = a.storage.UpdateNodes(func(list []models.Node) []models.Node { return append(list, *genNode) })
+			} else {
+				warpErr = genErr
 			}
 		}
 		a.builder.SetWarpNode(warpNode)
@@ -1698,7 +1776,13 @@ func (a *App) toggleVPNLocked(enabled bool) (bool, string, error) {
 		return false, a.coreErr.Error(), a.coreErr
 	}
 
+	// A config the core refuses must not replace a working connection.
+	if err := a.controller.Check(configBytes); err != nil {
+		return false, err.Error(), err
+	}
+
 	// The block goes up before the core (re)starts, so there is no unprotected moment.
+	wasRunning := a.controller.IsRunning()
 	wasGuarded := a.guard != nil
 	if settings.KillSwitch && settings.SplitMode != "direct" {
 		if err := a.engageGuardLocked(settings); err != nil {
@@ -1711,9 +1795,22 @@ func (a *App) toggleVPNLocked(enabled bool) (bool, string, error) {
 		} else if a.guard != nil {
 			err = fmt.Errorf("%w. Kill Switch блокирует интернет: подключитесь снова или выключите его в настройках", err)
 		}
+		if wasRunning && a.wantVPN {
+			go a.reconnect(0) // the old connection is already closed
+		}
 		return false, fmt.Sprintf("Ошибка запуска sing-box: %v", err), err
 	}
+	a.wantVPN = true
+	a.lastStart = time.Now()
 	a.tunIPv6 = hasIPv6
+	a.warpFailed.Store(wantWarp && !a.builder.WarpActive())
+	if a.warpFailed.Load() {
+		msg := a.tr("WARP не подключился, VPN работает без него", "WARP is not available, the VPN works without it")
+		if warpErr != nil {
+			msg += ": " + warpErr.Error()
+		}
+		a.notifyUser(msg)
+	}
 	if !settings.KillSwitch || settings.SplitMode == "direct" {
 		a.releaseGuardLocked()
 	}
@@ -1865,7 +1962,7 @@ func (a *App) updateTrayStatus() {
 	}
 
 	modeLine := traySplitModeLabel(settings.SplitMode, isEn)
-	if settings.WarpDetour {
+	if settings.WarpDetour && !(running && a.warpFailed.Load()) {
 		modeLine += " · WARP Detour"
 	}
 
@@ -1936,6 +2033,8 @@ func (a *App) GetTrafficStats() models.TrafficStats {
 		IP:        serverIP,
 		NodeName:  nodeName,
 		Mode:      modeStr,
+
+		WarpFailed: running && a.warpFailed.Load(),
 	}
 }
 
@@ -1990,18 +2089,12 @@ func (a *App) TestWebLatency() map[string]interface{} {
 	testedNodeID := a.activeNodeID
 	a.mu.RUnlock()
 
-	if a.controller.IsRunning() {
-		settings := a.storage.LoadSettings()
-		nodes := a.storage.LoadNodes()
-
+	viaVPN := a.controller.IsRunning()
+	if viaVPN {
 		outboundTag := "proxy-out"
-		if settings.WarpDetour {
-			if n := findNodeByID(nodes, testedNodeID); n != nil {
-				p := strings.ToLower(strings.TrimSpace(n.Protocol))
-				if p != "wireguard" && p != "warp" && p != "masque" && n.PrivateKey == "" {
-					outboundTag = "warp-detour"
-				}
-			}
+		if a.storage.LoadSettings().WarpDetour && !a.warpFailed.Load() &&
+			singbox.SupportsWarpDetour(findNodeByID(a.storage.LoadNodes(), testedNodeID)) {
+			outboundTag = "warp-detour"
 		}
 		latency, err = a.controller.MeasureProxyDelay(outboundTag, 4000*time.Millisecond)
 		if err == nil {
@@ -2018,11 +2111,12 @@ func (a *App) TestWebLatency() map[string]interface{} {
 			"latency": 0,
 			"code":    0,
 			"target":  "Cloudflare",
+			"via_vpn": viaVPN,
 		}
 	}
 
 	ok := (code == 204 || code == 200) && latency > 0
-	if ok {
+	if ok && viaVPN { // without the VPN this is the latency of the ordinary connection, not of the node
 		nodes := a.storage.LoadNodes()
 		target := findNodeByID(nodes, testedNodeID)
 		if target == nil && testedNodeID == "" && len(nodes) > 0 {
@@ -2048,6 +2142,7 @@ func (a *App) TestWebLatency() map[string]interface{} {
 		"latency": latency,
 		"code":    code,
 		"target":  "Cloudflare",
+		"via_vpn": viaVPN,
 		"time_ms": int(time.Since(start).Milliseconds()),
 	}
 }
@@ -2061,7 +2156,7 @@ func (a *App) CheckPublicIP() map[string]interface{} {
 		proxyURL := &url.URL{
 			Scheme: "socks5",
 			User:   url.UserPassword(singbox.ProbeUser, singbox.ProbePass),
-			Host:   fmt.Sprintf("127.0.0.1:%d", singbox.ProbePort),
+			Host:   fmt.Sprintf("127.0.0.1:%d", a.controller.ProbePort()),
 		}
 		tr := &http.Transport{
 			Proxy: http.ProxyURL(proxyURL),
@@ -2203,19 +2298,8 @@ func (a *App) SelectFastestNode() (*models.Node, error) {
 		bestNode = &nodes[0]
 	}
 
-	a.mu.Lock()
-	a.activeNodeID = bestNode.ID
-	a.mu.Unlock()
-
-	_ = a.saveActiveNodeID(bestNode.ID)
-
-	// If VPN is currently connected, hot-switch with the new active node
-	if a.controller.IsRunning() {
-		if _, msg, err := a.ToggleVPN(true); err != nil {
-			return bestNode, fmt.Errorf("%s", msg)
-		}
-	} else {
-		a.updateTrayStatus()
+	if err := a.SetActiveNodeID(bestNode.ID); err != nil {
+		return bestNode, err
 	}
 
 	return bestNode, nil
@@ -2308,7 +2392,7 @@ func (a *App) ExportProfile() (string, error) {
 		return "", fmt.Errorf("ошибка сериализации: %w", err)
 	}
 
-	if err := os.WriteFile(savePath, data, 0644); err != nil {
+	if err := os.WriteFile(savePath, data, 0600); err != nil {
 		return "", fmt.Errorf("ошибка сохранения файла: %w", err)
 	}
 
@@ -2391,7 +2475,7 @@ func (a *App) ImportProfile() (string, error) {
 		a.releaseGuardIfIdle()
 	}
 	if oldSettings.AutoStart != newSettings.AutoStart {
-		_ = autostart.Sync(newSettings.AutoStart)
+		_ = syncAutostart(newSettings.AutoStart)
 	}
 	if oldSettings.Theme != newSettings.Theme {
 		if tr := a.getTray(); tr != nil {
@@ -2418,22 +2502,36 @@ func (a *App) startSubscriptionAutoUpdater() {
 		time.Sleep(15 * time.Second)
 	}
 
-	settings := a.storage.LoadSettings()
-	if settings.AutoUpdateSubs {
-		_, _ = a.RefreshAllSubscriptions()
-		if a.ctx != nil {
-			runtime.EventsEmit(a.ctx, "subscriptions-updated")
-		}
-	}
-
-	interval := 24 * time.Hour
-	if settings.AutoUpdateIntervalHours > 0 {
-		interval = time.Duration(settings.AutoUpdateIntervalHours) * time.Hour
-	}
-	ticker := time.NewTicker(interval)
+	// Settings are read on every check, so changes apply without a restart.
+	const checkEvery, retryAfter = 10 * time.Minute, time.Hour
+	ticker := time.NewTicker(checkEvery)
 	defer ticker.Stop()
 
+	var lastRun, lastTry time.Time
+	var failed []models.Subscription
 	for {
+		settings := a.storage.LoadSettings()
+		interval := 24 * time.Hour
+		if settings.AutoUpdateIntervalHours > 0 {
+			interval = time.Duration(settings.AutoUpdateIntervalHours) * time.Hour
+		}
+		var due []models.Subscription
+		if settings.AutoUpdateSubs {
+			if time.Since(lastRun) >= interval {
+				due = a.storage.LoadSubscriptions()
+				lastRun = time.Now()
+			} else if time.Since(lastTry) >= retryAfter {
+				due = failed
+			}
+		}
+		if len(due) > 0 {
+			lastTry = time.Now()
+			failed, _ = a.refreshSubscriptions(due)
+			if a.ctx != nil {
+				runtime.EventsEmit(a.ctx, "subscriptions-updated")
+			}
+		}
+
 		if a.ctx != nil {
 			select {
 			case <-a.ctx.Done():
@@ -2442,14 +2540,6 @@ func (a *App) startSubscriptionAutoUpdater() {
 			}
 		} else {
 			<-ticker.C
-		}
-
-		curSettings := a.storage.LoadSettings()
-		if curSettings.AutoUpdateSubs {
-			_, _ = a.RefreshAllSubscriptions()
-			if a.ctx != nil {
-				runtime.EventsEmit(a.ctx, "subscriptions-updated")
-			}
 		}
 	}
 }

@@ -384,7 +384,7 @@ function updatePrivacyBlurUI() {
     if (btn) {
       btn.innerHTML = isBlurred ? eyeIconSlashed : eyeIconOpen;
       btn.classList.toggle('active', isBlurred);
-      btn.title = isBlurred ? 'Режим анонимности включен (нажмите для отображения)' : 'Включить режим анонимности (скрыть IP и сервер)';
+      btn.title = isBlurred ? tr('Режим анонимности включен (нажмите для отображения)', 'Privacy mode is on (click to show)') : tr('Включить режим анонимности (скрыть IP и сервер)', 'Turn on privacy mode (hide IP and server)');
     }
   });
 
@@ -399,10 +399,26 @@ async function togglePrivacyBlur() {
   updatePrivacyBlurUI();
   try {
     await ToggleSmartRule('privacy_blur', state.settings.privacy_blur);
-    showToast(state.settings.privacy_blur ? 'Режим анонимности включен' : 'Режим анонимности выключен');
+    showToast(state.settings.privacy_blur ? tr('Режим анонимности включен', 'Privacy mode is on') : tr('Режим анонимности выключен', 'Privacy mode is off'));
   } catch (err) {
     console.error('Toggle privacy blur error:', err);
   }
+}
+
+// Text that is not in the dictionary: messages with values inside
+function tr(ru, en) {
+  return getCurrentLanguage() === 'en' ? en : ru;
+}
+
+// Shows the node the backend really uses, for example after a failed switch
+async function syncActiveNode() {
+  try {
+    state.activeNodeId = await GetActiveNodeID();
+  } catch (_) {}
+  updateHeroNodeDisplay();
+  renderNodeCategoryTabs();
+  renderNodesList();
+  updateDashboardSubWidget();
 }
 
 // Bind Privacy Listeners
@@ -461,7 +477,7 @@ function switchPage(pageName) {
     }
   });
 
-  if (pageName === 'dashboard') {
+  if (pageName === 'dash') {
     updateDashboardSubWidget();
     drawCanvasGraph();
   } else if (pageName === 'routing') {
@@ -496,7 +512,7 @@ async function handleSelectFastestNode() {
   try {
     const best = await SelectFastestNode();
     if (!best || !best.id) {
-      showToast('Нет доступных узлов');
+      showToast(tr('Нет доступных узлов', 'No servers available'));
       return;
     }
     try {
@@ -518,7 +534,7 @@ async function handleSelectFastestNode() {
     const heroFlagEl = document.getElementById('hero-country-flag');
     if (heroFlagEl) {
       heroFlagEl.innerHTML = renderFlagSVG(cc, 22, 14);
-      heroFlagEl.title = `Страна: ${cc}`;
+      heroFlagEl.title = `${t('country_prefix')}: ${cc}`;
     }
 
     renderNodePickerDropdown();
@@ -528,7 +544,8 @@ async function handleSelectFastestNode() {
     const pingStr = best.ping > 0 ? ` (${best.ping} ms)` : '';
     showToast(`${t('fastest_selected') || 'Выбран лучший узел'}: ${displayName}${pingStr}`);
   } catch (err) {
-    showToast(`Ошибка выбора: ${err}`);
+    await syncActiveNode();
+    showToast(`${tr('Ошибка выбора', 'Could not select a server')}: ${err}`, 6000);
   } finally {
     isTransitioningVPN = false;
     setTimeout(pollTelemetry, 400);
@@ -550,16 +567,19 @@ async function handleWebTest() {
     const res = await TestWebLatency();
     if (res && res.ok) {
       const ms = Math.round(res.latency || 0);
-      state.lastWebLatency = { nodeId: state.activeNodeId, ms };
-      if (Array.isArray(state.nodes)) {
-        const active = state.nodes.find(n => n.id === state.activeNodeId) || state.nodes[0];
+      const okMsg = t('web_test_ok').replace('{latency}', ms);
+      if (res.via_vpn) {
+        state.lastWebLatency = { nodeId: state.activeNodeId, ms };
+        const active = (state.nodes || []).find(n => n.id === state.activeNodeId);
         if (active) active.ping = ms;
-      }
-      const okMsg = (t('web_test_ok') || 'Веб: {latency} ms (204 OK)').replace('{latency}', ms);
-      showToast(okMsg);
-      const pingEl = document.getElementById('stat-ping');
-      if (pingEl) {
-        pingEl.innerText = `${ms} ms`;
+        const pingEl = document.getElementById('stat-ping');
+        if (pingEl) {
+          pingEl.innerText = `${ms} ms`;
+        }
+        showToast(okMsg);
+      } else {
+        // Without the VPN this is the ordinary connection, not the selected server
+        showToast(`${okMsg}, ${tr('без VPN', 'without the VPN')}`);
       }
     } else {
       const errMsg = res && res.error ? res.error : '';
@@ -617,15 +637,15 @@ function updateWarpHeroBadge() {
   const btn = document.getElementById('btn-hero-warp-detour');
   if (!btn) return;
   const isWarp = !!state.settings.warp_detour;
-  if (isWarp) {
-    btn.classList.add('active');
-    btn.setAttribute('aria-pressed', 'true');
-    btn.title = 'WARP Detour: ВКЛ (чистый IP Cloudflare для зарубежных сервисов)';
-  } else {
-    btn.classList.remove('active');
-    btn.setAttribute('aria-pressed', 'false');
-    btn.title = 'WARP Detour: ВЫКЛ (нажмите для включения маскировки через Cloudflare)';
-  }
+  const isFailed = isWarp && !!state.warpFailed; // turned on, but the current connection works without it
+  btn.classList.toggle('active', isWarp && !isFailed);
+  btn.classList.toggle('failed', isFailed);
+  btn.setAttribute('aria-pressed', String(isWarp));
+  btn.title = isFailed
+    ? tr('WARP не подключился, VPN работает без него', 'WARP is not available, the VPN works without it')
+    : isWarp
+      ? tr('WARP Detour: ВКЛ (чистый IP Cloudflare для зарубежных сервисов)', 'WARP Detour: ON (clean Cloudflare IP for foreign services)')
+      : tr('WARP Detour: ВЫКЛ (нажмите для включения маскировки через Cloudflare)', 'WARP Detour: OFF (click to route through Cloudflare)');
 }
 
 let isTogglingWarp = false;
@@ -643,9 +663,9 @@ async function handleWarpDetourToggle() {
     updateWarpHeroBadge();
     const setWarp = document.getElementById('set-warp-detour');
     if (setWarp) setWarp.checked = enabled;
-    showToast(enabled ? 'WARP Detour: ВКЛ (трафик идет через чистый IP Cloudflare)' : 'WARP Detour: ВЫКЛ');
+    showToast(enabled ? tr('WARP Detour: ВКЛ', 'WARP Detour: ON') : tr('WARP Detour: ВЫКЛ', 'WARP Detour: OFF'));
   } catch (err) {
-    showToast(`Ошибка переключения WARP Detour: ${err}`);
+    showToast(`${tr('Ошибка переключения WARP Detour', 'Could not switch WARP Detour')}: ${err}`);
   } finally {
     isTogglingWarp = false;
     if (btn) {
@@ -660,10 +680,10 @@ async function handleExportBackup() {
   try {
     const path = await ExportProfile();
     if (path) {
-      showToast(t('backup_export_success') || 'Резервная копия успешно экспортирована');
+      showToast(`${t('backup_export_success')}. ${tr('В файле ключи серверов в открытом виде, никому его не передавайте', 'The file contains server keys in plain text, do not share it')}`, 7000);
     }
   } catch (err) {
-    showToast(`Ошибка экспорта: ${err}`);
+    showToast(`${tr('Ошибка экспорта', 'Export error')}: ${err}`);
   }
 }
 
@@ -711,13 +731,13 @@ function renderNodePickerDropdown() {
 
   if (nodes.length === 0) {
     nodePickerDropdown.innerHTML = `
-      <div class="node-picker-header">Выбор сервера</div>
+      <div class="node-picker-header">${t('hero_server_selection')}</div>
       <div class="node-picker-divider"></div>
       <div style="padding: 16px; text-align: center; color: var(--on-surface-muted); font-size: 13px;">
-        Нет доступных узлов
+        ${tr('Нет доступных узлов', 'No servers available')}
       </div>
       <div class="node-picker-footer">
-        <a href="#" class="node-picker-manage-link" id="node-picker-open-nodes">Все узлы и подписки →</a>
+        <a href="#" class="node-picker-manage-link" id="node-picker-open-nodes">${tr('Все узлы и подписки', 'All servers and subscriptions')} →</a>
       </div>
     `;
     document.getElementById('node-picker-open-nodes')?.addEventListener('click', (e) => {
@@ -728,10 +748,11 @@ function renderNodePickerDropdown() {
     return;
   }
 
-  // Group nodes: Cloudflare WARP, then subscriptions, then Пользовательские
+  // Group nodes: Cloudflare WARP, the user's own nodes, subscriptions
+  const customGroup = tr('Пользовательские', 'My servers');
   const groups = {};
   nodes.forEach(n => {
-    let groupName = 'Пользовательские';
+    let groupName = customGroup;
     const proto = (n.protocol || '').toLowerCase();
     const nameLower = (n.name || '').toLowerCase();
     if (nameLower.includes('warp') || nameLower.includes('cloudflare') || proto === 'wireguard' || proto === 'warp' || proto === 'masque') {
@@ -754,12 +775,12 @@ function renderNodePickerDropdown() {
     <div class="node-picker-divider"></div>
   `;
 
-  // Order groups: Cloudflare WARP first, then Пользовательские, then subscriptions
+  // Order groups: Cloudflare WARP first, then the user's own nodes, then subscriptions
   const orderedGroupNames = Object.keys(groups).sort((a, b) => {
     if (a === 'Cloudflare WARP') return -1;
     if (b === 'Cloudflare WARP') return 1;
-    if (a === 'Пользовательские') return -1;
-    if (b === 'Пользовательские') return 1;
+    if (a === customGroup) return -1;
+    if (b === customGroup) return 1;
     return a.localeCompare(b);
   });
 
@@ -781,7 +802,7 @@ function renderNodePickerDropdown() {
       html += `
         <div class="node-picker-item ${isActive ? 'active' : ''}" data-id="${escapeHtml(n.id)}">
           <div class="node-picker-item-left">
-            <span class="node-flag-badge" title="Страна: ${escapeHtml(cc)}">${flagSvg}</span>
+            <span class="node-flag-badge" title="${t('country_prefix')}: ${escapeHtml(cc)}">${flagSvg}</span>
             <span class="node-picker-name">${escapeHtml(displayName)}</span>
             <span class="node-picker-proto">[${escapeHtml(protoLabel)}]</span>
           </div>
@@ -796,7 +817,7 @@ function renderNodePickerDropdown() {
 
   html += `
     <div class="node-picker-divider"></div>
-    <div id="btn-node-picker-all" class="node-picker-all-btn">Все узлы и подписки →</div>
+    <div id="btn-node-picker-all" class="node-picker-all-btn">${tr('Все узлы и подписки', 'All servers and subscriptions')} →</div>
   `;
 
   nodePickerDropdown.innerHTML = html;
@@ -823,10 +844,12 @@ function renderNodePickerDropdown() {
       const heroFlagEl = document.getElementById('hero-country-flag');
       if (heroFlagEl) {
         heroFlagEl.innerHTML = renderFlagSVG(cc, 22, 14);
-        heroFlagEl.title = `Страна: ${cc}`;
+        heroFlagEl.title = `${t('country_prefix')}: ${cc}`;
       }
 
-      showToast(state.isConnected ? `Переключение узла: ${displayName}...` : `Выбран узел: ${displayName}`);
+      showToast(state.isConnected
+        ? tr(`Переключение узла: ${displayName}...`, `Switching to ${displayName}...`)
+        : tr(`Выбран узел: ${displayName}`, `Selected: ${displayName}`));
 
       try {
         await SetActiveNodeID(nodeId);
@@ -834,10 +857,11 @@ function renderNodePickerDropdown() {
         renderNodeCategoryTabs();
         updateDashboardSubWidget();
         if (state.isConnected) {
-          showToast(`Подключено: ${displayName}`);
+          showToast(tr(`Подключено: ${displayName}`, `Connected: ${displayName}`));
         }
       } catch (err) {
-        showToast(`Ошибка переключения: ${err}`);
+        await syncActiveNode();
+        showToast(`${tr('Ошибка переключения', 'Could not switch the server')}: ${err}`, 6000);
       } finally {
         isTransitioningVPN = false;
         setTimeout(pollTelemetry, 500);
@@ -904,18 +928,18 @@ async function updateAdminStatus(preloadedAdmin) {
     if (admin) {
       badge.className = 'titlebar-admin-badge is-admin';
       badge.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-2 16l-4-4 1.41-1.41L10 14.17l6.59-6.59L18 9l-8 8z"/></svg>`;
-      badge.title = 'Запущено с правами администратора';
+      badge.title = tr('Запущено с правами администратора', 'Running with administrator rights');
       badge.onclick = null;
     } else {
       badge.className = 'titlebar-admin-badge not-admin';
-      badge.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm1 14h-2v-2h2v2zm0-4h-2V7h2v4z"/></svg> Запустить как Admin`;
-      badge.title = 'Нажмите для перезапуска с правами администратора (UAC)';
+      badge.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm1 14h-2v-2h2v2zm0-4h-2V7h2v4z"/></svg> ${tr('Запустить как Admin', 'Run as admin')}`;
+      badge.title = tr('Нажмите для перезапуска с правами администратора (UAC)', 'Click to restart with administrator rights (UAC)');
       badge.onclick = async () => {
         try {
-          showToast('Запрос прав администратора...');
+          showToast(tr('Запрос прав администратора...', 'Requesting administrator rights...'));
           await RestartAsAdmin();
         } catch (err) {
-          showToast(`Ошибка: ${err}`);
+          showToast(`${tr('Ошибка', 'Error')}: ${err}`);
         }
       };
     }
@@ -930,7 +954,7 @@ async function checkAndDisplayConflicts() {
     const textEl = document.getElementById('conflict-banner-text');
     if (!banner || !textEl) return;
     if (conflicts && conflicts.length > 0) {
-      textEl.innerText = `Конфликт: работает сторонний VPN (${conflicts.join(', ')})`;
+      textEl.innerText = tr(`Конфликт: работает сторонний VPN (${conflicts.join(', ')})`, `Conflict: another VPN is running (${conflicts.join(', ')})`);
       banner.style.display = 'flex';
     } else {
       banner.style.display = 'none';
@@ -940,12 +964,12 @@ async function checkAndDisplayConflicts() {
 
 document.getElementById('btn-kill-conflicts')?.addEventListener('click', async () => {
   try {
-    showToast('Закрытие конфликтующих процессов...');
+    showToast(tr('Закрытие конфликтующих процессов...', 'Closing conflicting programs...'));
     await KillConflictingVPNs();
-    showToast('Конфликтующие процессы закрыты');
+    showToast(tr('Конфликтующие процессы закрыты', 'Conflicting programs were closed'));
     setTimeout(checkAndDisplayConflicts, 600);
   } catch (err) {
-    showToast(`Ошибка: ${err}`);
+    showToast(`${tr('Ошибка', 'Error')}: ${err}`);
   }
 });
 
@@ -963,7 +987,7 @@ btnPower.addEventListener('click', async () => {
     if (willConnect) {
       const conflicts = await CheckVPNConflicts();
       if (conflicts && conflicts.length > 0) {
-        showToast(`Внимание: работает сторонний VPN (${conflicts.join(', ')}). Возможно падение соединения.`);
+        showToast(tr(`Внимание: работает сторонний VPN (${conflicts.join(', ')}). Возможно падение соединения.`, `Another VPN is running (${conflicts.join(', ')}). The connection may be unstable.`));
       }
     }
 
@@ -972,7 +996,7 @@ btnPower.addEventListener('click', async () => {
     updateStatusUI();
     showToast(willConnect ? t('vpn_starting') : t('toast_vpn_disconnected'));
   } catch (err) {
-    showToast(`Ошибка: ${err}`);
+    showToast(`${tr('Ошибка', 'Error')}: ${err}`);
     document.getElementById('btn-hero-logs')?.classList.add('has-error');
   } finally {
     isTransitioningVPN = false;
@@ -1018,6 +1042,7 @@ async function pollTelemetry() {
   isPollingTelemetry = true;
   try {
     const stats = await GetTrafficStats();
+    state.warpFailed = !!stats.warp_failed;
     if (!isTransitioningVPN) {
       state.isConnected = stats.connected;
       updateStatusUI();
@@ -1067,7 +1092,7 @@ async function pollTelemetry() {
     state.speedHistory.up.shift();
     state.speedHistory.up.push(stats.up_speed || 0);
 
-    if (state.activePage === 'dashboard') {
+    if (state.activePage === 'dash') {
       updateDashboardSubWidget();
       drawCanvasGraph();
     } else if (state.activePage === 'traffic') {
@@ -1189,7 +1214,7 @@ function applyTheme(theme) {
     localStorage.setItem('vibe_theme', tName);
   } catch (_) {}
   refreshGraphColors();
-  if (state.activePage === 'dashboard') {
+  if (state.activePage === 'dash') {
     drawCanvasGraph();
   }
 }
@@ -1222,12 +1247,18 @@ btnSubtabGeo.addEventListener('click', () => {
 async function loadRunningApps() {
   try {
     const listEl = document.getElementById('process-list');
-    listEl.innerHTML = `<div style="padding: 20px; text-align: center; color: var(--on-surface-muted);">Сканирование запущенных процессов...</div>`;
+    listEl.innerHTML = `<div style="padding: 20px; text-align: center; color: var(--on-surface-muted);">${tr('Сканирование запущенных процессов...', 'Looking for running programs...')}</div>`;
     state.apps = await GetRunningApps();
     renderAppList();
   } catch (err) {
-    showToast(`Ошибка загрузки процессов: ${err}`);
+    showToast(`${tr('Ошибка загрузки процессов', 'Could not load the programs')}: ${err}`);
   }
+}
+
+const appCategoriesEn = { 'Браузер': 'Browser', 'Мессенджер': 'Messenger', 'Игры': 'Games', 'Медиа': 'Media', 'Приложение': 'App' };
+function appCategory(name) {
+  const ru = name || 'Приложение';
+  return tr(ru, appCategoriesEn[ru] || ru);
 }
 
 function renderAppList() {
@@ -1248,7 +1279,7 @@ function renderAppList() {
   });
 
   if (filtered.length === 0) {
-    listEl.innerHTML = `<div style="padding: 30px; text-align: center; color: var(--on-surface-muted);">Нет подходящих приложений</div>`;
+    listEl.innerHTML = `<div style="padding: 30px; text-align: center; color: var(--on-surface-muted);">${tr('Нет подходящих приложений', 'No matching programs')}</div>`;
     return;
   }
 
@@ -1269,7 +1300,7 @@ function renderAppList() {
         <div class="process-texts">
           <div class="process-name-row">
             <span class="process-name">${escapeHtml(app.name)}</span>
-            <span class="process-badge">${escapeHtml(app.category || 'Приложение')}</span>
+            <span class="process-badge">${escapeHtml(appCategory(app.category))}</span>
           </div>
           <div class="process-path" title="${escapeHtml(app.path || '')}">${escapeHtml(app.path || '')}</div>
         </div>
@@ -1295,7 +1326,7 @@ function renderAppList() {
         app.enabled = !checked;
         app.is_enabled = !checked;
         renderAppList();
-        showToast(`Ошибка правила: ${err}`);
+        showToast(`${tr('Ошибка правила', 'Could not change the rule')}: ${err}`);
       }
     });
 
@@ -1322,10 +1353,10 @@ document.getElementById('btn-add-exe').addEventListener('click', async () => {
     const path = await SelectExeFile();
     if (!path) return;
     await AddCustomApp(path);
-    showToast('Приложение добавлено в правила');
+    showToast(tr('Приложение добавлено в правила', 'The app was added to the rules'));
     loadRunningApps();
   } catch (err) {
-    showToast(`Ошибка выбора файла: ${err}`);
+    showToast(`${tr('Ошибка выбора файла', 'Could not open the file')}: ${err}`);
   }
 });
 
@@ -1483,7 +1514,7 @@ async function loadGeoRules() {
     state.customLists = await GetCustomLists();
     renderCustomLists();
   } catch (err) {
-    showToast(`Ошибка загрузки гео-правил: ${err}`);
+    showToast(`${tr('Ошибка загрузки гео-правил', 'Could not load the rules')}: ${err}`);
   }
 }
 
@@ -1492,11 +1523,11 @@ document.getElementById('geo-bypass-ru').addEventListener('change', async (e) =>
   state.settings.bypass_ru = val;
   try {
     await ToggleSmartRule('bypass_ru', val);
-    showToast(val ? 'Обход сайтов РФ включен' : 'Обход сайтов РФ отключен');
+    showToast(val ? tr('Обход сайтов РФ включен', 'Russian sites bypass the VPN') : tr('Обход сайтов РФ отключен', 'Russian sites go through the rules'));
   } catch (err) {
     state.settings.bypass_ru = !val;
     e.target.checked = !val;
-    showToast(`Ошибка: ${err}`);
+    showToast(`${tr('Ошибка', 'Error')}: ${err}`);
   }
 });
 
@@ -1505,11 +1536,11 @@ document.getElementById('geo-adblock').addEventListener('change', async (e) => {
   state.settings.adblock = val;
   try {
     await ToggleSmartRule('adblock', val);
-    showToast(val ? 'Блокировка рекламы включена' : 'Блокировка рекламы отключена');
+    showToast(val ? tr('Блокировка рекламы включена', 'Ad blocking is on') : tr('Блокировка рекламы отключена', 'Ad blocking is off'));
   } catch (err) {
     state.settings.adblock = !val;
     e.target.checked = !val;
-    showToast(`Ошибка: ${err}`);
+    showToast(`${tr('Ошибка', 'Error')}: ${err}`);
   }
 });
 
@@ -1532,7 +1563,7 @@ function renderCustomLists() {
     const badgeClass = isProxy ? 'proxy' : 'direct';
 
     const countText = escapeHtml(`${cl.count || 0} ${t('rules_suffix')}`);
-    const timeText = escapeHtml(cl.last_updated || cl.updated_at || '—');
+    const timeText = escapeHtml(cl.last_updated === 'Встроенный набор' ? tr('Встроенный набор', 'Built-in') : cl.last_updated || cl.updated_at || '—');
 
     const row = document.createElement('div');
     row.className = 'geo-list-item';
@@ -1564,7 +1595,7 @@ function renderCustomLists() {
       } catch (err) {
         cl.enabled = !checked;
         e.target.checked = !checked;
-        showToast(`Ошибка: ${err}`);
+        showToast(`${tr('Ошибка', 'Error')}: ${err}`);
       }
     });
 
@@ -1574,10 +1605,10 @@ function renderCustomLists() {
     row.querySelector('.btn-del-geo-list').addEventListener('click', async () => {
       try {
         await DeleteCustomList(cl.id);
-        showToast(`Список «${cl.name}» удален`);
+        showToast(tr(`Список «${cl.name}» удален`, `List “${cl.name}” deleted`));
         loadGeoRules();
       } catch (err) {
-        showToast(`Ошибка удаления: ${err}`);
+        showToast(`${tr('Ошибка удаления', 'Could not delete')}: ${err}`);
       }
     });
 
@@ -1593,12 +1624,12 @@ document.querySelectorAll('.preset-chip').forEach(chip => {
     chip.disabled = true;
     const preset = chip.dataset.preset;
     try {
-      showToast('Добавление набора...');
+      showToast(tr('Добавление набора...', 'Adding the preset...'));
       const added = await AddPresetList(preset);
-      showToast(`Набор «${added.name}» добавлен!`);
+      showToast(tr(`Набор «${added.name}» добавлен!`, `Preset “${added.name}” added`));
       loadGeoRules();
     } catch (err) {
-      showToast(`Ошибка набора: ${err}`);
+      showToast(`${tr('Ошибка набора', 'Could not add the preset')}: ${err}`);
     } finally {
       chip.dataset.loading = '0';
       chip.disabled = false;
@@ -1611,13 +1642,13 @@ document.getElementById('btn-refresh-geo-lists').addEventListener('click', async
   const btn = document.getElementById('btn-refresh-geo-lists');
   btn.style.opacity = '0.5';
   btn.style.pointerEvents = 'none';
-  showToast('Обновление всех списков...');
+  showToast(tr('Обновление всех списков...', 'Updating all lists...'));
   try {
     const count = await RefreshAllCustomLists();
-    showToast(`Обновлено списков: ${count}`);
+    showToast(tr(`Обновлено списков: ${count}`, `Lists updated: ${count}`));
     loadGeoRules();
   } catch (err) {
-    showToast(`Ошибка обновления: ${err}`);
+    showToast(`${tr('Ошибка обновления', 'Could not update')}: ${err}`);
   } finally {
     btn.style.opacity = '1';
     btn.style.pointerEvents = 'auto';
@@ -1648,7 +1679,7 @@ document.getElementById('btn-browse-geo-file')?.addEventListener('click', async 
       }
     }
   } catch (err) {
-    showToast(`Ошибка выбора файла: ${err}`);
+    showToast(`${tr('Ошибка выбора файла', 'Could not open the file')}: ${err}`);
   }
 });
 
@@ -1664,19 +1695,19 @@ document.getElementById('btn-confirm-add-geo-list').addEventListener('click', as
   const action = actionRadio ? actionRadio.value : 'proxy';
 
   if (!name || !url) {
-    showToast('Введите название и ссылку');
+    showToast(tr('Введите название и ссылку', 'Enter a name and a link'));
     return;
   }
 
   btn.disabled = true;
   try {
-    showToast('Добавление списка...');
+    showToast(tr('Добавление списка...', 'Adding the list...'));
     closeAddGeoModal();
     const added = await AddCustomList(name, url, action);
-    showToast(`Список «${added.name}» добавлен (${added.count} правил)!`);
+    showToast(tr(`Список «${added.name}» добавлен (${added.count} правил)!`, `List “${added.name}” added (rules: ${added.count})`));
     loadGeoRules();
   } catch (err) {
-    showToast(`Ошибка добавления: ${err}`);
+    showToast(`${tr('Ошибка добавления', 'Could not add')}: ${err}`);
   } finally {
     btn.disabled = false;
   }
@@ -1783,7 +1814,7 @@ async function loadNodes() {
     renderNodesList();
     updateHeroNodeDisplay();
   } catch (err) {
-    showToast(`Ошибка загрузки узлов: ${err}`);
+    showToast(`${tr('Ошибка загрузки узлов', 'Could not load the servers')}: ${err}`);
   }
 }
 
@@ -2058,12 +2089,12 @@ document.getElementById('btn-update-active-sub')?.addEventListener('click', asyn
   }
   if (!activeSub) return;
   try {
-    showToast(`Обновление «${activeSub.name}»...`);
+    showToast(tr(`Обновление «${activeSub.name}»...`, `Updating “${activeSub.name}”...`));
     await RefreshSubscription(activeSub.id);
-    showToast(`Подписка «${activeSub.name}» успешно обновлена`);
+    showToast(tr(`Подписка «${activeSub.name}» успешно обновлена`, `Subscription “${activeSub.name}” updated`));
     await loadNodes();
   } catch (err) {
-    showToast(`Ошибка обновления: ${err}`);
+    showToast(`${tr('Ошибка обновления', 'Could not update')}: ${err}`);
   }
 });
 
@@ -2089,10 +2120,11 @@ function renderNodesList() {
 
   // Filter nodes by active category
   let visibleNodes = nodes;
+  const categorySub = (state.subscriptions || []).find(s => s.id === state.activeNodeCategory);
   if (state.activeNodeCategory === 'custom') {
     visibleNodes = nodes.filter(n => !n.subscription_id && !n.subscription_name);
   } else if (state.activeNodeCategory !== 'all') {
-    visibleNodes = nodes.filter(n => n.subscription_id === state.activeNodeCategory || n.subscription_name === state.activeNodeCategory);
+    visibleNodes = nodes.filter(n => n.subscription_id === state.activeNodeCategory || (categorySub && n.subscription_name === categorySub.name));
   }
 
   // Active selected node always pinned at the very top of the list
@@ -2116,7 +2148,7 @@ function renderNodesList() {
     const card = document.createElement('div');
     card.className = `node-item ${isSelected ? 'selected' : ''}`;
 
-    let pingClass = 'fast';
+    let pingClass = node.ping > 0 ? 'fast' : ''; // not measured: neutral color
     if (node.ping > 250) pingClass = 'slow';
     else if (node.ping > 120) pingClass = 'medium';
 
@@ -2172,18 +2204,21 @@ function renderNodesList() {
       const heroFlagEl = document.getElementById('hero-country-flag');
       if (heroFlagEl) {
         heroFlagEl.innerHTML = renderFlagSVG(cc, 22, 14);
-        heroFlagEl.title = `Страна: ${cc}`;
+        heroFlagEl.title = `${t('country_prefix')}: ${cc}`;
       }
 
-      showToast(state.isConnected ? `Переключение узла: ${displayName}...` : `Выбран узел: ${displayName}`);
+      showToast(state.isConnected
+        ? tr(`Переключение узла: ${displayName}...`, `Switching to ${displayName}...`)
+        : tr(`Выбран узел: ${displayName}`, `Selected: ${displayName}`));
 
       try {
         await SetActiveNodeID(node.id);
         if (state.isConnected) {
-          showToast(`Подключено: ${displayName}`);
+          showToast(tr(`Подключено: ${displayName}`, `Connected: ${displayName}`));
         }
       } catch (err) {
-        showToast(`Ошибка переключения: ${err}`);
+        await syncActiveNode();
+        showToast(`${tr('Ошибка переключения', 'Could not switch the server')}: ${err}`, 6000);
       } finally {
         isTransitioningVPN = false;
         setTimeout(pollTelemetry, 500);
@@ -2195,10 +2230,10 @@ function renderNodesList() {
       e.stopPropagation();
       try {
         await DeleteNode(node.id);
-        showToast('Узел удален');
+        showToast(tr('Узел удален', 'Server deleted'));
         loadNodes();
       } catch (err) {
-        showToast(`Ошибка удаления: ${err}`);
+        showToast(`${tr('Ошибка удаления', 'Could not delete')}: ${err}`);
       }
     });
 
@@ -2213,7 +2248,7 @@ document.getElementById('btn-ping-all').addEventListener('click', async () => {
   const btn = document.getElementById('btn-ping-all');
   btn.style.opacity = '0.5';
   btn.style.pointerEvents = 'none';
-  showToast('Проверка пинга всех серверов...');
+  showToast(tr('Проверка пинга всех серверов...', 'Pinging all servers...'));
 
   try {
     const pingMap = await PingAllNodes();
@@ -2223,9 +2258,9 @@ document.getElementById('btn-ping-all').addEventListener('click', async () => {
       }
     });
     renderNodesList();
-    showToast('Пинг обновлен');
+    showToast(tr('Пинг обновлен', 'Ping updated'));
   } catch (err) {
-    showToast(`Ошибка пинга: ${err}`);
+    showToast(`${tr('Ошибка пинга', 'Ping error')}: ${err}`);
   } finally {
     btn.style.opacity = '1';
     btn.style.pointerEvents = 'auto';
@@ -2277,17 +2312,17 @@ btnWarpPickFile?.addEventListener('click', async () => {
         n = n.replace(/\.(conf|wireguard|txt)$/i, '');
         inputWarpConfName.value = n || 'WARP Custom';
       }
-      showToast(`Файл ${res.file_name || ''} загружен`);
+      showToast(tr(`Файл ${res.file_name || ''} загружен`, `File ${res.file_name || ''} loaded`));
     }
   } catch (err) {
-    showToast(`Ошибка выбора файла: ${err}`);
+    showToast(`${tr('Ошибка выбора файла', 'Could not open the file')}: ${err}`);
   }
 });
 
 btnWarpImportSubmit?.addEventListener('click', async () => {
   const text = inputWarpConfText?.value?.trim();
   if (!text) {
-    showToast('Вставьте текст конфигурации или выберите файл .conf');
+    showToast(tr('Вставьте текст конфигурации или выберите файл .conf', 'Paste the config text or choose a .conf file'));
     return;
   }
   const customName = inputWarpConfName?.value?.trim() || '';
@@ -2323,16 +2358,16 @@ btnCancelWarp.addEventListener('click', closeWarpModal);
 
 async function handleGenerateWarp(mode) {
   closeWarpModal();
-  showToast(mode === 'masque' ? 'Генерация WARP (MASQUE)...' : 'Генерация WARP (AmneziaWG)...');
+  showToast(tr(`Генерация WARP (${mode === 'masque' ? 'MASQUE' : 'AmneziaWG'})...`, `Creating WARP (${mode === 'masque' ? 'MASQUE' : 'AmneziaWG'})...`));
   btnOpenWarp.style.opacity = '0.5';
   btnOpenWarp.style.pointerEvents = 'none';
 
   try {
     const node = await GenerateWarp(mode);
-    showToast(`Узел ${node.name} успешно создан!`);
+    showToast(tr(`Узел ${node.name} успешно создан!`, `Server ${node.name} created`));
     await loadNodes();
   } catch (err) {
-    showToast(`Ошибка генерации: ${err}`);
+    showToast(`${tr('Ошибка генерации', 'Could not create')}: ${err}`);
   } finally {
     btnOpenWarp.style.opacity = '1';
     btnOpenWarp.style.pointerEvents = 'auto';
@@ -2546,7 +2581,7 @@ btnCopyLogs?.addEventListener('click', async () => {
     await navigator.clipboard.writeText(rawLogData);
     showToast(t('logs_copied', 'Логи скопированы в буфер обмена'));
   } catch (e) {
-    showToast('Не удалось скопировать логи');
+    showToast(tr('Не удалось скопировать логи', 'Could not copy the logs'));
   }
 });
 
@@ -2557,7 +2592,7 @@ btnClearLogs?.addEventListener('click', async () => {
     renderFormattedLogs('');
     showToast(t('logs_cleared', 'Журнал логов очищен'));
   } catch (err) {
-    showToast(`Ошибка очистки: ${err}`);
+    showToast(`${tr('Ошибка очистки', 'Could not clear')}: ${err}`);
   }
 });
 
@@ -2586,10 +2621,10 @@ document.getElementById('btn-confirm-add-node').addEventListener('click', async 
   try {
     await AddManualNode(link);
     modalAddNode.classList.remove('open');
-    showToast('Узел успешно добавлен');
+    showToast(tr('Узел успешно добавлен', 'Server added'));
     loadNodes();
   } catch (err) {
-    showToast(`Ошибка добавления: ${err}`);
+    showToast(`${tr('Ошибка добавления', 'Could not add')}: ${err}`);
   } finally {
     btn.disabled = false;
   }
@@ -2620,12 +2655,13 @@ async function loadSubsList() {
       countBadge.textContent = subs.length;
     }
     if (subs.length === 0) {
-      container.innerHTML = `<div style="padding: 18px 12px; text-align: center; color: #7d778a; font-size: 12px;">Нет добавленных подписок</div>`;
+      container.innerHTML = `<div style="padding: 18px 12px; text-align: center; color: #7d778a; font-size: 12px;">${tr('Нет добавленных подписок', 'No subscriptions yet')}</div>`;
       return;
     }
     container.innerHTML = '';
 
     const getNodesWord = (n) => {
+      if (getCurrentLanguage() === 'en') return n === 1 ? 'server' : 'servers';
       const abs = Math.abs(n) % 100;
       const last = abs % 10;
       if (abs > 10 && abs < 20) return 'узлов';
@@ -2646,10 +2682,10 @@ async function loadSubsList() {
           <div style="font-size: 11px; color: #8e8a99; font-family: monospace; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">${escapeHtml(s.url)}</div>
         </div>
         <div style="display: flex; gap: 6px; align-items: center; margin-left: 10px;">
-          <button class="sub-action-btn btn-refresh-sub" title="Обновить подписку">
+          <button class="sub-action-btn btn-refresh-sub" title="${tr('Обновить подписку', 'Update the subscription')}">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
           </button>
-          <button class="sub-action-btn danger btn-del-sub" title="Удалить подписку">
+          <button class="sub-action-btn danger btn-del-sub" title="${tr('Удалить подписку', 'Delete the subscription')}">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg>
           </button>
         </div>
@@ -2657,31 +2693,31 @@ async function loadSubsList() {
 
       row.querySelector('.btn-refresh-sub').addEventListener('click', async () => {
         try {
-          showToast('Обновление подписки...');
+          showToast(tr('Обновление подписки...', 'Updating the subscription...'));
           await RefreshSubscription(s.id);
-          showToast('Подписка обновлена');
+          showToast(tr('Подписка обновлена', 'Subscription updated'));
           loadSubsList();
           loadNodes();
         } catch (err) {
-          showToast(`Ошибка обновления: ${err}`);
+          showToast(`${tr('Ошибка обновления', 'Could not update')}: ${err}`);
         }
       });
 
       row.querySelector('.btn-del-sub').addEventListener('click', async () => {
         try {
           await DeleteSubscription(s.id);
-          showToast('Подписка удалена');
+          showToast(tr('Подписка удалена', 'Subscription deleted'));
           loadSubsList();
           loadNodes();
         } catch (err) {
-          showToast(`Ошибка удаления: ${err}`);
+          showToast(`${tr('Ошибка удаления', 'Could not delete')}: ${err}`);
         }
       });
 
       container.appendChild(row);
     });
   } catch (err) {
-    showToast(`Ошибка: ${err}`);
+    showToast(`${tr('Ошибка', 'Error')}: ${err}`);
   }
 }
 
@@ -2691,20 +2727,20 @@ document.getElementById('btn-add-sub').addEventListener('click', async () => {
   const name = document.getElementById('input-sub-name').value.trim();
   const url = document.getElementById('input-sub-url').value.trim();
   if (!name || !url) {
-    showToast('Введите название и ссылку');
+    showToast(tr('Введите название и ссылку', 'Enter a name and a link'));
     return;
   }
   btn.disabled = true;
   try {
-    showToast('Загрузка подписки...');
+    showToast(tr('Загрузка подписки...', 'Loading the subscription...'));
     await AddSubscription(name, url);
     document.getElementById('input-sub-name').value = '';
     document.getElementById('input-sub-url').value = '';
-    showToast('Подписка успешно добавлена');
+    showToast(tr('Подписка успешно добавлена', 'Subscription added'));
     loadSubsList();
     loadNodes();
   } catch (err) {
-    showToast(`Ошибка подписки: ${err}`);
+    showToast(`${tr('Ошибка подписки', 'Subscription error')}: ${err}`);
   } finally {
     btn.disabled = false;
   }
@@ -2799,7 +2835,7 @@ async function loadConnections() {
       scrollPane.scrollTop = savedScrollTop;
     }
   } catch (err) {
-    container.innerHTML = `<div style="padding: 30px; text-align: center; color: var(--error);">Ошибка получения соединений: ${escapeHtml(String(err))}</div>`;
+    container.innerHTML = `<div style="padding: 30px; text-align: center; color: var(--error);">${tr('Ошибка получения соединений', 'Could not load the connections')}: ${escapeHtml(String(err))}</div>`;
   } finally {
     isUpdatingConnections = false;
   }
@@ -2984,9 +3020,14 @@ document.getElementById('btn-save-settings').addEventListener('click', async () 
     renderNodesList();
     updatePrivacyBlurUI();
     updateWarpHeroBadge();
+    updateAdminStatus();
     showToast(t('toast_settings_saved'));
   } catch (err) {
-    showToast(`${t('settings_error_save')}: ${err}`);
+    showToast(`${t('settings_error_save')}: ${err}`, 6000);
+    // Forget the refused values, otherwise every later save would send them again. The form keeps the typed text.
+    try {
+      state.settings = await GetSettings();
+    } catch (_) {}
   }
 });
 
@@ -3259,14 +3300,14 @@ async function executeQRImport(content) {
 
   try {
     if (lower.startsWith('http://') || lower.startsWith('https://')) {
-      let name = 'QR Подписка';
+      let name = tr('QR Подписка', 'QR subscription');
       try {
         const u = new URL(text);
-        name = u.hostname || 'Подписка';
+        name = u.hostname || name;
       } catch (e) {}
-      showToast('Добавление подписки...');
+      showToast(tr('Добавление подписки...', 'Adding the subscription...'));
       await AddSubscription(name, text);
-      showToast('Подписка успешно добавлена');
+      showToast(tr('Подписка успешно добавлена', 'Subscription added'));
       closeQRModal();
       await loadSubsList();
       await loadNodes();
@@ -3301,7 +3342,7 @@ async function executeQRImport(content) {
     }
   } catch (err) {
     console.error('QR import error:', err);
-    showToast(`Ошибка импорта: ${err}`);
+    showToast(`${tr('Ошибка импорта', 'Import error')}: ${err}`);
   } finally {
     isImportingQR = false;
     if (btnConfirmImportQR) btnConfirmImportQR.disabled = false;
@@ -3333,7 +3374,7 @@ function handleQRFile(file) {
           showToast(t('toast_qr_not_found'));
         }
       } catch (err) {
-        showToast(`Ошибка QR: ${err}`);
+        showToast(`${tr('Ошибка QR', 'QR error')}: ${err}`);
       }
     };
     img.src = e.target.result;
@@ -3435,7 +3476,7 @@ if (btnQRScreen) {
   btnQRScreen.addEventListener('click', async () => {
     try {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
-        showToast('Захват экрана не поддерживается в данной среде');
+        showToast(tr('Захват экрана не поддерживается в данной среде', 'Screen capture is not supported here'));
         return;
       }
       showToast(t('toast_screen_select'));
@@ -3473,7 +3514,7 @@ if (btnQRScreen) {
     } catch (err) {
       console.warn('Screen capture error:', err);
       if (err.name !== 'NotAllowedError') {
-        showToast('Не удалось захватить экран: ' + err.message);
+        showToast(`${tr('Не удалось захватить экран', 'Could not capture the screen')}: ${err.message}`);
       }
     }
   });
@@ -3512,7 +3553,7 @@ async function startQRCamera() {
     qrCameraAnimId = requestAnimationFrame(tick);
   } catch (err) {
     console.warn('Camera error:', err);
-    showToast('Не удалось получить доступ к камере: ' + err.message);
+    showToast(`${tr('Не удалось получить доступ к камере', 'Could not open the camera')}: ${err.message}`);
     stopQRCamera();
   }
 }
@@ -3629,11 +3670,14 @@ async function initApp() {
         updateDashboardSubWidget();
         renderNodeCategoryTabs();
         renderNodesList();
+        updatePrivacyBlurUI();
+        updateWarpHeroBadge();
+        updateAdminStatus();
         try {
           await SaveSettings(state.settings);
           showToast(t('toast_lang_changed'));
         } catch (e) {
-          console.warn('Auto-save language failed:', e);
+          showToast(`${t('settings_error_save')}: ${e}`);
         }
       });
     }
@@ -3647,6 +3691,7 @@ async function initApp() {
     // Paint initial telemetry immediately from bootstrap payload (no extra IPC round-trip)
     const initStats = boot.traffic_stats || {};
     state.isConnected = !!initStats.connected;
+    state.warpFailed = !!initStats.warp_failed;
     updateStatusUI();
     updateHeroNodeDisplay();
     updateAdminStatus(!!boot.is_admin);
@@ -3851,7 +3896,7 @@ function openUpdateModalWithInfo(info) {
   if (updateModalBadge) updateModalBadge.innerText = info.latest_version;
   if (updateModalVerDiff) updateModalVerDiff.innerText = `${info.current_version} → ${info.latest_version}`;
   
-  const sizeMb = info.asset_size > 0 ? `${(info.asset_size / (1024 * 1024)).toFixed(1)} МБ` : '';
+  const sizeMb = info.asset_size > 0 ? `${(info.asset_size / (1024 * 1024)).toFixed(1)} ${tr('МБ', 'MB')}` : '';
   if (updateModalSize) updateModalSize.innerText = sizeMb;
 
   if (updateModalNotes) {
@@ -3926,7 +3971,7 @@ btnCancelUpdate?.addEventListener('click', closeUpdateModal);
 
 btnConfirmUpdate?.addEventListener('click', async () => {
   if (!pendingUpdateInfo || !pendingUpdateInfo.download_url) {
-    showToast('Ссылка на обновление не найдена');
+    showToast(tr('Ссылка на обновление не найдена', 'The update link was not found'));
     return;
   }
 
@@ -3948,7 +3993,7 @@ btnConfirmUpdate?.addEventListener('click', async () => {
     if (btnCancelUpdate) btnCancelUpdate.style.display = 'inline-flex';
     if (btnCloseAppUpdate) btnCloseAppUpdate.style.display = 'inline-flex';
     if (updateProgressSection) updateProgressSection.style.display = 'none';
-    showToast(`Ошибка установки: ${err}`);
+    showToast(`${tr('Ошибка установки', 'Installation error')}: ${err}`);
   }
 });
 

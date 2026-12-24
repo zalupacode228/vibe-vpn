@@ -4,8 +4,10 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
+	"unicode/utf16"
 	"unsafe"
 )
 
@@ -72,6 +74,11 @@ const (
 	NIF_MESSAGE = 0x00000001
 	NIF_ICON    = 0x00000002
 	NIF_TIP     = 0x00000004
+	NIF_INFO    = 0x00000010
+
+	NIIF_WARNING = 0x00000002
+
+	NIN_BALLOONUSERCLICK = 0x0405
 
 	MF_STRING       = 0x00000000
 	MF_GRAYED       = 0x00000001
@@ -397,7 +404,7 @@ func wndProc(hWnd uintptr, msg uint32, wParam uintptr, lParam uintptr) uintptr {
 	switch msg {
 	case WM_TRAYICON:
 		switch lParam {
-		case WM_LBUTTONUP:
+		case WM_LBUTTONUP, NIN_BALLOONUSERCLICK:
 			cbMu.RLock()
 			fn := onShowCallback
 			cbMu.RUnlock()
@@ -699,6 +706,37 @@ func (t *Tray) UpdateState(connected bool, tooltip string) {
 	t.nid.hIcon = icon
 	setTipUTF16(&t.nid, tooltip)
 	procShell_NotifyIconW.Call(NIM_MODIFY, uintptr(unsafe.Pointer(&t.nid)))
+}
+
+// Notify shows a Windows notification, so important events are visible while the window is hidden.
+func (t *Tray) Notify(title, text string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.hWnd == 0 {
+		return
+	}
+	nid := t.nid // a copy: the flag must not stay set for later icon updates
+	nid.uFlags |= NIF_INFO
+	nid.dwInfoFlags = NIIF_WARNING
+	copyUTF16(nid.szInfoTitle[:], title)
+	copyUTF16(nid.szInfo[:], text)
+	procShell_NotifyIconW.Call(NIM_MODIFY, uintptr(unsafe.Pointer(&nid)))
+}
+
+// copyUTF16 writes a zero-terminated string and cuts it to fit without splitting a surrogate pair.
+func copyUTF16(dst []uint16, s string) {
+	src := utf16.Encode([]rune(strings.ReplaceAll(s, "\x00", "")))
+	if limit := len(dst) - 1; len(src) > limit {
+		src = src[:limit]
+		if last := src[limit-1]; last >= 0xD800 && last < 0xDC00 {
+			src = src[:limit-1]
+		}
+	}
+	clear(dst)
+	copy(dst, src)
 }
 
 // SetTheme dynamically recolors the tray icon and main window taskbar icon to match the active UI theme.

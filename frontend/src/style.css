@@ -158,6 +158,33 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* Form controls do not inherit the font by default: buttons were drawn in Arial */
+button,
+input,
+select {
+  font-family: inherit;
+}
+
+/* One scrollbar style for the lists, menus and dialogs */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
 .tabular {
   font-variant-numeric: tabular-nums;
 }
@@ -2167,12 +2194,16 @@ body {
 }
 
 .conn-group-left {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 10px;
 }
 
 .conn-proc-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 14px;
   font-weight: 600;
   color: var(--on-surface);
@@ -2187,6 +2218,9 @@ body {
 }
 
 .conn-group-right {
+  flex-shrink: 0;
+  white-space: nowrap;
+  margin-left: 12px;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -2429,6 +2463,13 @@ body {
   background: var(--bg-surface-high);
   box-shadow: 0 0 0 2px rgba(var(--primary-rgb), 0.08);
   outline: none;
+}
+
+textarea.form-input {
+  height: auto;
+  min-height: 120px;
+  padding: 10px 12px;
+  resize: vertical;
 }
 
 .form-input::placeholder {
@@ -2737,10 +2778,12 @@ body {
   background-color: var(--bg-surface-highest);
   color: var(--on-surface);
   border: 1px solid var(--outline);
-  border-radius: var(--radius-pill);
+  border-radius: 20px;
   padding: 10px 20px;
   font-size: 13px;
   font-weight: 600;
+  max-width: min(520px, calc(100vw - 28px));
+  overflow-wrap: anywhere;
   box-shadow: var(--shadow-2);
   z-index: 300;
   display: none;
@@ -2830,6 +2873,28 @@ body {
   .setting-row {
     flex-wrap: wrap;
     gap: 10px;
+  }
+  /* A switch stays on the right, wide fields go to the next line */
+  .setting-row:has(> .m3-switch) {
+    flex-wrap: nowrap;
+    gap: 16px;
+  }
+  .setting-ua-box {
+    width: 100%;
+    align-items: stretch !important;
+  }
+  .setting-ua-box .setting-input {
+    max-width: none;
+  }
+  .setting-ua-box .ua-presets-wrap {
+    justify-content: flex-start;
+  }
+  .toast {
+    left: 14px;
+    right: 14px;
+    bottom: 76px; /* above the bottom navigation */
+    width: fit-content;
+    margin: 0 auto;
   }
   .setting-input,
   .setting-select {
@@ -3186,6 +3251,17 @@ body {
   color: var(--primary);
 }
 
+/* WARP is turned on, but the current connection works without it */
+.btn-hero-pill.failed {
+  background: var(--warning-bg);
+  border-color: rgba(255, 224, 130, 0.4);
+  color: var(--warning);
+}
+
+.btn-hero-pill.failed .warp-badge-dot {
+  background: var(--warning);
+}
+
 .warp-badge-dot {
   width: 6px;
   height: 6px;
@@ -3349,7 +3425,7 @@ body {
   max-height: 420px;
   overflow-y: auto;
   overflow-x: hidden;
-  background: var(--bg-surface-lowest);
+  background: var(--bg-surface);
   border: 1px solid var(--outline-variant);
   border-radius: 10px;
   padding: 10px 12px;

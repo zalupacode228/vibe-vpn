@@ -21,14 +21,14 @@
       <span id="title-status-badge" class="titlebar-badge" data-i18n="status_disconnected">Отключено</span>
 
       <!-- Top Header Update Notification Pill -->
-      <div id="header-update-badge" class="titlebar-update-badge" style="display: none;" title="Нажмите, чтобы перейти в настройки и обновить">
+      <div id="header-update-badge" class="titlebar-update-badge" style="display: none;" title="Нажмите, чтобы перейти в настройки и обновить" data-i18n-title="title_update_badge">
         <span class="update-badge-content">
           <svg class="update-icon" viewBox="0 0 24 24" fill="currentColor">
             <path d="M12 3v10.17l3.59-3.58L17 11l-5 5-5-5 1.41-1.41L11 13.17V3h2zM5 19h14v2H5v-2z"/>
           </svg>
           <span id="header-update-text" class="update-badge-text">Обновление</span>
         </span>
-        <button id="btn-dismiss-header-update" class="update-dismiss-btn" type="button" title="Скрыть уведомление">
+        <button id="btn-dismiss-header-update" class="update-dismiss-btn" type="button" title="Скрыть уведомление" data-i18n-title="title_dismiss_update">
           <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
             <line x1="18" y1="6" x2="6" y2="18"></line>
             <line x1="6" y1="6" x2="18" y2="18"></line>
@@ -37,13 +37,13 @@
       </div>
     </div>
     <div class="titlebar-controls">
-      <button id="btn-win-min" class="win-btn" title="Свернуть">
+      <button id="btn-win-min" class="win-btn" title="Свернуть" data-i18n-title="title_minimize">
         <svg width="10" height="1" viewBox="0 0 10 1" fill="currentColor"><rect width="10" height="1"/></svg>
       </button>
-      <button id="btn-win-max" class="win-btn" title="Развернуть">
+      <button id="btn-win-max" class="win-btn" title="Развернуть" data-i18n-title="title_maximize">
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1"><rect x="0.5" y="0.5" width="9" height="9"/></svg>
       </button>
-      <button id="btn-win-close" class="win-btn close" title="Закрыть">
+      <button id="btn-win-close" class="win-btn close" title="Закрыть" data-i18n-title="title_close">
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M0 0L10 10M10 0L0 10"/></svg>
       </button>
     </div>
@@ -107,7 +107,7 @@
                 <span id="hero-warp-dot" class="warp-badge-dot"></span>
                 <span id="hero-warp-label" data-i18n="hero_warp_detour">WARP Detour</span>
               </button>
-              <button id="btn-hero-logs" class="btn-hero-logs" title="Журнал и логи подключения">
+              <button id="btn-hero-logs" class="btn-hero-logs" title="Журнал и логи подключения" data-i18n-title="title_logs">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <polyline points="4 17 10 11 4 5"></polyline>
                   <line x1="12" y1="19" x2="20" y2="19"></line>
@@ -115,7 +115,7 @@
                 <span data-i18n="btn_logs">Логи</span>
               </button>
             </div>
-            <div id="hero-node-btn" class="hero-node-info" title="Нажмите для выбора сервера">
+            <div id="hero-node-btn" class="hero-node-info" title="Нажмите для выбора сервера" data-i18n-title="title_pick_server">
               <span id="hero-country-flag" class="node-flag-badge"></span>
               <span id="hero-protocol-badge" class="badge-protocol">VLESS</span>
               <span id="hero-node-name" class="tabular privacy-target" data-i18n="no_nodes_add">Загрузка узлов...</span>
@@ -124,7 +124,7 @@
             <!-- Node Picker Dropdown Mini-Window (1:1 with media screenshot) -->
             <div id="node-picker-dropdown" class="node-picker-dropdown" style="display: none;"></div>
           </div>
-          <button id="btn-power" class="power-btn" title="Подключить / Отключить VPN">
+          <button id="btn-power" class="power-btn" title="Подключить / Отключить VPN" data-i18n-title="title_power">
             <svg class="power-btn-icon" viewBox="0 0 24 24" fill="currentColor">
               <path d="M13 3h-2v10h2V3zm4.83 2.17l-1.42 1.42C17.99 7.86 19 9.81 19 12c0 3.87-3.13 7-7 7s-7-3.13-7-7c0-2.19 1.01-4.14 2.58-5.42L6.17 5.17C4.23 6.82 3 9.26 3 12c0 4.97 4.03 9 9 9s9-4.03 9-9c0-2.74-1.23-5.18-3.17-6.83z"/>
             </svg>
@@ -132,7 +132,7 @@
         </div>
 
         <!-- Active Subscription Traffic Strip (Hidden if not connected to a sub with traffic info) -->
-        <div id="dash-sub-widget" class="dash-sub-widget" style="display: none;" title="Перейти к управлению подпиской">
+        <div id="dash-sub-widget" class="dash-sub-widget" style="display: none;" title="Перейти к управлению подпиской" data-i18n-title="title_manage_sub">
           <div class="dash-sub-left">
             <div class="dash-sub-icon-box">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H8V4h12v12z"/></svg>
@@ -191,10 +191,10 @@
                 <div class="ping-header-row">
                   <div class="telemetry-label" data-i18n="ping_label">Пинг</div>
                   <div class="ping-actions">
-                    <button id="btn-web-test" class="btn-micro-test" title="Реальный тест веб-доступности (HTTP 204)">
+                    <button id="btn-web-test" class="btn-micro-test" title="Реальный тест веб-доступности (HTTP 204)" data-i18n-title="title_web_test">
                       <span data-i18n="btn_web_test">Веб</span>
                     </button>
-                    <button id="btn-ip-check" class="btn-micro-test" title="Проверить внешний IP и страну">
+                    <button id="btn-ip-check" class="btn-micro-test" title="Проверить внешний IP и страну" data-i18n-title="title_ip_check">
                       <span>IP</span>
                     </button>
                     <button id="dash-eye-btn" class="eye-btn" title="Режим анонимности: скрыть / показать сервер и IP">
@@ -203,7 +203,7 @@
                   </div>
                 </div>
                 <div id="stat-ping" class="telemetry-val tabular">— ms</div>
-                <div id="stat-server-ip" class="telemetry-sub tabular privacy-target" title="Нажмите для переключения анонимности">—</div>
+                <div id="stat-server-ip" class="telemetry-sub tabular privacy-target" title="Нажмите для переключения анонимности" data-i18n-title="title_toggle_privacy">—</div>
               </div>
             </div>
           </div>
@@ -325,7 +325,7 @@
             <div class="mode-card active" data-mode="whitelist">
               <div class="mode-card-header">
                 <span class="mode-title" data-i18n="mode_whitelist_short">Белый список</span>
-                <span class="badge-protocol">Рекомендуется</span>
+                <span class="badge-protocol" data-i18n="badge_recommended">Рекомендуется</span>
               </div>
               <div class="mode-desc" data-i18n="mode_whitelist_desc">Только включенные в список приложения работают через VPN. Остальные идут напрямую.</div>
             </div>
@@ -343,9 +343,9 @@
             </div>
             <div class="mode-card" data-mode="direct">
               <div class="mode-card-header">
-                <span class="mode-title">Прямой (Bypass)</span>
+                <span class="mode-title" data-i18n="mode_direct_title_full">Прямой (Bypass)</span>
               </div>
-              <div class="mode-desc">Весь трафик идет напрямую без VPN туннеля (обходной режим).</div>
+              <div class="mode-desc" data-i18n="mode_direct_desc_full">Весь трафик идет напрямую без VPN туннеля (обходной режим).</div>
             </div>
           </div>
 
@@ -418,9 +418,9 @@
 
             <!-- Quick Presets -->
             <div class="presets-row">
-              <span class="preset-label">Быстрые наборы:</span>
+              <span class="preset-label" data-i18n="presets_label">Быстрые наборы:</span>
               <button class="preset-chip" data-preset="youtube_discord">+ YouTube Discord</button>
-              <button class="preset-chip" data-preset="social_media">+ Соцсети (Insta, X, Meta)</button>
+              <button class="preset-chip" data-preset="social_media" data-i18n="preset_social">+ Соцсети (Insta, X, Meta)</button>
               <button class="preset-chip" data-preset="ai_services">+ OpenAI Claude</button>
             </div>
 
@@ -453,7 +453,7 @@
             <svg class="btn-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z"/></svg>
             <span data-i18n="btn_ping_all">Проверить пинг</span>
           </button>
-          <button id="btn-select-fastest-nodes" class="btn-pill" title="Выбрать узел с минимальной задержкой">
+          <button id="btn-select-fastest-nodes" class="btn-pill" title="Выбрать узел с минимальной задержкой" data-i18n-title="title_fastest">
             <svg class="btn-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M7 2v11h3v9l7-12h-4l4-8z"/></svg>
             <span data-i18n="btn_select_fastest">Лучший узел</span>
           </button>
@@ -476,7 +476,7 @@
         </div>
 
         <!-- Horizontal Category Tabs Bar (All nodes vs Subscriptions vs Custom) -->
-        <div id="nodes-tabs-bar" class="subtabs-bar" style="margin-top: 14px; margin-bottom: 12px; overflow-x: auto; flex-wrap: nowrap; padding-bottom: 2px;">
+        <div id="nodes-tabs-bar" class="subtabs-bar" style="margin-top: 14px; margin-bottom: 12px; overflow-x: auto; flex-wrap: nowrap; padding-bottom: 8px;">
           <!-- Dynamically populated -->
         </div>
 
@@ -484,10 +484,10 @@
         <div id="sub-traffic-card" class="sub-traffic-card" style="display: none;">
           <div class="sub-traffic-header">
             <div class="sub-traffic-title-wrap">
-              <div id="sub-traffic-name" class="sub-traffic-name privacy-target" title="Нажмите для переключения анонимности">Подписка</div>
+              <div id="sub-traffic-name" class="sub-traffic-name privacy-target" title="Нажмите для переключения анонимности" data-i18n-title="title_toggle_privacy">Подписка</div>
               <span id="sub-status-badge" class="sub-status-badge active"><span class="status-dot"></span> <span id="sub-status-text">Активна</span></span>
             </div>
-            <button id="btn-update-active-sub" class="btn-pill" style="height: 32px; padding: 0 16px; font-size: 11.5px; gap: 6px;" title="Обновить список серверов и трафик подписки">
+            <button id="btn-update-active-sub" class="btn-pill" style="height: 32px; padding: 0 16px; font-size: 11.5px; gap: 6px;" title="Обновить список серверов и трафик подписки" data-i18n-title="title_update_sub">
               <svg class="btn-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
               <span data-i18n="btn_refresh">Обновить</span>
             </button>
@@ -700,7 +700,7 @@
               <div class="setting-label" data-i18n="settings_ua_label">User-Agent подписок</div>
               <div class="setting-desc" data-i18n="settings_ua_desc">HTTP заголовок клиента при запросе подписок. Некоторые провайдеры требуют v2rayN, ClashMeta или Happ</div>
             </div>
-            <div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-end; min-width: 280px;">
+            <div class="setting-ua-box" style="display: flex; flex-direction: column; gap: 8px; align-items: flex-end; min-width: 280px;">
               <input id="set-user-agent" class="setting-input tabular" type="text" placeholder="v2rayNG/1.8.5" style="width: 100%; min-width: 280px;"/>
               <div class="ua-presets-wrap">
                 <button type="button" class="btn-preset-pill" data-ua="v2rayNG/1.8.5">v2rayNG</button>
@@ -718,7 +718,7 @@
               <div class="setting-desc" data-i18n="settings_hwid_desc">Идентификатор устройства в заголовках HWID, X-HWID и X-Device-Id для панелей с лимитом устройств (Marzban, 3X-UI)</div>
             </div>
             <div style="display: flex; align-items: center; gap: 8px; min-width: 280px;">
-              <input id="set-hwid" class="setting-input tabular hwid-input" type="text" placeholder="00000000-0000-0000-0000-000000000000" style="flex: 1; min-width: 220px; font-family: 'Consolas', monospace; font-size: 12px;"/>
+              <input id="set-hwid" class="setting-input tabular hwid-input" type="text" placeholder="00000000-0000-0000-0000-000000000000" style="flex: 1; min-width: 290px; font-family: 'Consolas', monospace; font-size: 12px;"/>
               <button id="btn-copy-hwid" class="btn-icon-square" type="button" title="Копировать HWID" data-i18n-title="btn_copy_hwid">
                 <svg class="btn-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"/></svg>
               </button>
@@ -854,7 +854,7 @@
           <h2 class="modal-title" data-i18n="modal_add_node_title">Добавить ссылку на узел</h2>
           <p class="modal-subtitle" data-i18n="modal_add_node_subtitle">Поддерживаются форматы: vless://, hysteria2://, ss://, warp://</p>
         </div>
-        <button id="btn-close-add-node" class="modal-close-btn" title="Закрыть">
+        <button id="btn-close-add-node" class="modal-close-btn" title="Закрыть" data-i18n-title="title_close">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
@@ -879,7 +879,7 @@
           <h2 class="modal-title" data-i18n="modal_warp_title">Cloudflare WARP & WireGuard</h2>
           <p class="modal-subtitle" data-i18n="modal_warp_subtitle">Генерация профиля Cloudflare или импорт готового конфига</p>
         </div>
-        <button id="btn-close-warp" class="modal-close-btn" title="Закрыть">
+        <button id="btn-close-warp" class="modal-close-btn" title="Закрыть" data-i18n-title="title_close">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
@@ -896,9 +896,9 @@
           <div class="warp-opt-card" id="opt-warp-awg">
             <div class="warp-opt-header">
               <span class="warp-opt-title" data-i18n="warp_proto_awg">Обычный (AmneziaWG)</span>
-              <span class="badge-rec">Рекомендуется</span>
+              <span class="badge-rec" data-i18n="badge_recommended">Рекомендуется</span>
             </div>
-            <div class="warp-opt-desc">Маскировка заголовков WireGuard (Jc, H1-H4, порт 500) для обхода DPI</div>
+            <div class="warp-opt-desc" data-i18n="warp_awg_desc">Маскировка заголовков WireGuard (Jc, H1-H4, порт 500) для обхода DPI</div>
           </div>
 
           <div class="warp-opt-card masque" id="opt-warp-masque">
@@ -906,7 +906,7 @@
               <span class="warp-opt-title" data-i18n="warp_proto_masque">MASQUE (HTTP/3)</span>
               <span class="badge-quic">QUIC</span>
             </div>
-            <div class="warp-opt-desc">CONNECT-IP туннель поверх QUIC с шифрованием и маскировкой под HTTPS</div>
+            <div class="warp-opt-desc" data-i18n="warp_masque_desc">CONNECT-IP туннель поверх QUIC с шифрованием и маскировкой под HTTPS</div>
           </div>
         </div>
       </div>
@@ -919,7 +919,7 @@
             <span data-i18n="btn_warp_pick_file">Выбрать файл .conf</span>
           </button>
 
-          <div style="text-align: center; font-size: 11px; color: var(--on-surface-muted); margin: -4px 0;">— или вставьте текст конфигурации —</div>
+          <div style="text-align: center; font-size: 11px; color: var(--on-surface-muted); margin: -4px 0;" data-i18n="warp_or_paste">— или вставьте текст конфигурации —</div>
 
           <div class="form-group" style="margin-bottom: 0;">
             <textarea id="input-warp-conf-text" class="form-input form-textarea tabular" rows="6" placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = 172.16.0.2/32&#10;&#10;[Peer]&#10;PublicKey = ...&#10;Endpoint = 162.159.192.1:2408&#10;Reserved = 1, 2, 3" data-i18n-placeholder="warp_import_placeholder" style="resize: vertical; font-size: 11px; line-height: 1.4;"></textarea>
@@ -953,7 +953,7 @@
           </div>
           <p class="modal-subtitle" data-i18n="modal_logs_subtitle">События ядра sing-box, рукопожатия и ошибки подключения</p>
         </div>
-        <button id="btn-close-logs" class="modal-close-btn" title="Закрыть">
+        <button id="btn-close-logs" class="modal-close-btn" title="Закрыть" data-i18n-title="title_close">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
@@ -970,11 +970,11 @@
               <input type="checkbox" id="chk-logs-autoscroll" checked />
               <span data-i18n="logs_autoscroll">Автоскролл</span>
             </label>
-            <button id="btn-copy-logs" class="btn-pill btn-pill-sm" title="Копировать весь лог">
+            <button id="btn-copy-logs" class="btn-pill btn-pill-sm" title="Копировать весь лог" data-i18n-title="title_copy_logs">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
               <span data-i18n="btn_copy">Копировать</span>
             </button>
-            <button id="btn-clear-logs" class="btn-pill btn-pill-sm" title="Очистить лог">
+            <button id="btn-clear-logs" class="btn-pill btn-pill-sm" title="Очистить лог" data-i18n-title="title_clear_logs">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
               <span data-i18n="btn_clear">Очистить</span>
             </button>
@@ -994,7 +994,7 @@
           <h2 class="modal-title" data-i18n="modal_subs_title">Подписки узлов</h2>
           <p class="modal-subtitle" data-i18n="modal_subs_subtitle">Автоматическое обновление серверов по ссылке</p>
         </div>
-        <button id="btn-close-subs-x" class="modal-close-btn" title="Закрыть">
+        <button id="btn-close-subs-x" class="modal-close-btn" title="Закрыть" data-i18n-title="title_close">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
@@ -1046,7 +1046,7 @@
           <h2 class="modal-title" data-i18n="modal_rule_title">Добавить список правил</h2>
           <p class="modal-subtitle" data-i18n="modal_rule_subtitle">Поддерживаются ссылки на .txt, .list, raw списки доменов или IP с GitHub</p>
         </div>
-        <button id="btn-close-geo-modal-x" class="modal-close-btn" title="Закрыть">
+        <button id="btn-close-geo-modal-x" class="modal-close-btn" title="Закрыть" data-i18n-title="title_close">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
@@ -1055,15 +1055,15 @@
         <div class="modal-form-section">
           <div class="form-group">
             <label class="form-label" data-i18n="rule_name_label">Название списка</label>
-            <input id="input-geo-name" class="form-input" type="text" placeholder="Например: Мои сайты"/>
+            <input id="input-geo-name" class="form-input" type="text" placeholder="Например: Мои сайты" data-i18n-placeholder="ph_list_name"/>
           </div>
           <div class="form-group">
             <label class="form-label" data-i18n="rule_url_label">Ссылка на список или файл на ПК</label>
             <div style="display: flex; gap: 8px; align-items: center;">
-              <input id="input-geo-url" class="form-input tabular" type="text" placeholder="https://raw.github... или C:\список.txt" style="flex: 1; min-width: 0;"/>
-              <button id="btn-browse-geo-file" class="btn-browse-input" type="button" title="Выбрать локальный файл">
+              <input id="input-geo-url" class="form-input tabular" type="text" placeholder="https://raw.github... или C:\список.txt" data-i18n-placeholder="ph_list_url" style="flex: 1; min-width: 0;"/>
+              <button id="btn-browse-geo-file" class="btn-browse-input" type="button" title="Выбрать локальный файл" data-i18n-title="title_browse_file">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
-                <span>Обзор...</span>
+                <span data-i18n="btn_browse">Обзор...</span>
               </button>
             </div>
           </div>
@@ -1156,7 +1156,7 @@
           <h2 class="modal-title" data-i18n="modal_qr_title">Импорт через QR-код</h2>
           <p class="modal-subtitle" data-i18n="modal_qr_subtitle">Добавление узла или подписки через сканирование QR</p>
         </div>
-        <button id="btn-close-qr-x" class="modal-close-btn" title="Закрыть">
+        <button id="btn-close-qr-x" class="modal-close-btn" title="Закрыть" data-i18n-title="title_close">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
@@ -1250,7 +1250,7 @@
             (<span id="update-modal-ver-diff" style="color: var(--on-surface-variant); font-weight: 500;">v1.0.3 → v1.0.4</span>)
           </p>
         </div>
-        <button id="btn-close-app-update" class="modal-close-btn" title="Закрыть">
+        <button id="btn-close-app-update" class="modal-close-btn" title="Закрыть" data-i18n-title="title_close">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>

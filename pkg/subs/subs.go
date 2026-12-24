@@ -10,10 +10,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 	"vibe-go/pkg/models"
+	"vibe-go/pkg/warp"
 )
 
 type FetchResult struct {
@@ -232,7 +234,7 @@ func parseVMessLink(raw string) *models.Node {
 		name = fmt.Sprintf("%s:%d", v.Add, port)
 	}
 
-	hashInput := fmt.Sprintf("vmess:%s:%d:%s:%s:%s", v.Add, port, v.ID, v.Net, v.Path)
+	hashInput := strings.Join([]string{"vmess", v.Add, strconv.Itoa(port), v.ID, v.Net, v.Path, v.Host, v.TLS, v.SNI}, "|")
 	h := sha256.Sum256([]byte(hashInput))
 	id := fmt.Sprintf("vmess_%s_%d_%s", v.Add, port, hex.EncodeToString(h[:4]))
 
@@ -267,18 +269,104 @@ func parseVMessLink(raw string) *models.Node {
 	return node
 }
 
+// decodeLinkName decodes the part of a link after "#". A name with a stray "%" is kept as written.
+func decodeLinkName(fragment string) string {
+	name, err := url.PathUnescape(fragment)
+	if err != nil {
+		name = fragment
+	}
+	// Some panels write spaces as "+". Links that use %20 or plain spaces mean a literal plus.
+	if err == nil && strings.Contains(fragment, "+") && !strings.Contains(fragment, "%20") && !strings.Contains(fragment, " ") {
+		if s, qErr := url.QueryUnescape(fragment); qErr == nil {
+			name = s
+		}
+	}
+	return strings.TrimSpace(name)
+}
+
+var (
+	linkHostPorts = regexp.MustCompile(`^([a-zA-Z0-9]+://(?:[^/?#]*@)?(?:\[[^\]]*\]|[^/?#:@]+)):([0-9][0-9,\-]*)((?:[/?].*)?)$`)
+	portOrRange   = regexp.MustCompile(`^(\d{1,5})(?:[-:](\d{1,5}))?$`)
+)
+
+// parsePortList converts a Hysteria2 port list ("443,5000-6000") to sing-box ranges ("443:443", "5000:6000")
+// and returns the first port as well.
+func parsePortList(list string) (first int, ranges []string) {
+	for _, item := range strings.Split(list, ",") {
+		m := portOrRange.FindStringSubmatch(strings.TrimSpace(item))
+		if m == nil {
+			continue
+		}
+		from, _ := strconv.Atoi(m[1])
+		to := from
+		if m[2] != "" {
+			to, _ = strconv.Atoi(m[2])
+		}
+		if from < 1 || to > 65535 || from > to {
+			continue
+		}
+		if first == 0 {
+			first = from
+		}
+		ranges = append(ranges, fmt.Sprintf("%d:%d", from, to))
+	}
+	return first, ranges
+}
+
+// supportedTransport reports whether the core has this VLESS/VMess/Trojan transport.
+func supportedTransport(network string) bool {
+	switch strings.ToLower(strings.TrimSpace(network)) {
+	case "", "tcp", "raw", "ws", "grpc", "http", "h2", "quic", "httpupgrade", "xhttp", "splithttp":
+		return true
+	}
+	return false // kcp and others exist only in Xray
+}
+
 func ParseNodeLink(raw string) *models.Node {
+	node := parseNodeLink(strings.TrimSpace(raw))
+	if node == nil || !supportedTransport(node.Network) {
+		return nil
+	}
+	return node
+}
+
+func parseNodeLink(raw string) *models.Node {
 	if strings.HasPrefix(strings.ToLower(raw), "vmess://") {
 		return parseVMessLink(raw)
 	}
 
-	u, err := url.Parse(raw)
+	// The name is cut off first: url.Parse rejects the whole link when the name has a stray "%".
+	rawWithoutFrag, fragment, _ := strings.Cut(raw, "#")
+
+	// Hysteria2 allows several ports in the address, url.Parse does not.
+	toParse := rawWithoutFrag
+	var portRanges []string
+	if m := linkHostPorts.FindStringSubmatch(rawWithoutFrag); m != nil && strings.ContainsAny(m[2], ",-") {
+		var first int
+		if first, portRanges = parsePortList(m[2]); first == 0 {
+			return nil
+		}
+		toParse = fmt.Sprintf("%s:%d%s", m[1], first, m[3])
+	}
+	// WireGuard keys are base64, and a raw "/" would end the address part.
+	if scheme, rest, ok := strings.Cut(toParse, "://"); ok && (strings.EqualFold(scheme, "wireguard") || strings.EqualFold(scheme, "warp")) {
+		if at := strings.LastIndex(rest, "@"); at > 0 {
+			toParse = scheme + "://" + strings.ReplaceAll(rest[:at], "/", "%2F") + rest[at:]
+		}
+	}
+
+	// Go drops query values with a raw ";", but plugin=obfs-local;obfs=http is often written this way.
+	if base, query, ok := strings.Cut(toParse, "?"); ok {
+		toParse = base + "?" + strings.ReplaceAll(query, ";", "%3B")
+	}
+
+	u, err := url.Parse(toParse)
 	if err != nil {
 		return nil
 	}
 
 	scheme := strings.ToLower(u.Scheme)
-	name, _ := url.QueryUnescape(u.Fragment)
+	name := decodeLinkName(fragment)
 	if name == "" {
 		name = u.Host
 	}
@@ -288,10 +376,6 @@ func ParseNodeLink(raw string) *models.Node {
 		port = 443
 	}
 
-	rawWithoutFrag := raw
-	if idx := strings.Index(rawWithoutFrag, "#"); idx != -1 {
-		rawWithoutFrag = rawWithoutFrag[:idx]
-	}
 	h := sha256.Sum256([]byte(rawWithoutFrag))
 	id := fmt.Sprintf("%s_%s_%d_%s", scheme, u.Hostname(), port, hex.EncodeToString(h[:4]))
 
@@ -334,7 +418,7 @@ func ParseNodeLink(raw string) *models.Node {
 			}
 		}
 
-		if node.Security == "reality" {
+		if strings.EqualFold(node.Security, "reality") {
 			node.ProtocolLabel = "VLESS Reality"
 		} else {
 			node.ProtocolLabel = "VLESS"
@@ -375,6 +459,10 @@ func ParseNodeLink(raw string) *models.Node {
 			}
 		}
 		node.SNI = q.Get("sni")
+		if len(portRanges) == 0 {
+			_, portRanges = parsePortList(q.Get("mport"))
+		}
+		node.ServerPorts = portRanges
 		node.Obfs = q.Get("obfs")
 		node.ObfsPassword = q.Get("obfs-password")
 		if node.ObfsPassword == "" {
@@ -399,6 +487,15 @@ func ParseNodeLink(raw string) *models.Node {
 
 	case "ss":
 		node.ProtocolLabel = "Shadowsocks"
+		if plugin, opts, _ := strings.Cut(q.Get("plugin"), ";"); plugin != "" {
+			if plugin == "simple-obfs" || plugin == "obfs" {
+				plugin = "obfs-local"
+			}
+			if plugin != "obfs-local" && plugin != "v2ray-plugin" {
+				return nil // the core has no other plugins, and without the plugin the server does not answer
+			}
+			node.Plugin, node.PluginOpts = plugin, opts
+		}
 		if u.User != nil {
 			if pass, hasPass := u.User.Password(); hasPass {
 				node.Encryption = u.User.Username()
@@ -465,7 +562,7 @@ func ParseNodeLink(raw string) *models.Node {
 		node.ProtocolLabel = "TUIC"
 
 	case "warp", "wireguard":
-		node.ProtocolLabel = "WARP"
+		return parseWireGuardLink(node, u, q)
 
 	default:
 		return nil
@@ -475,5 +572,60 @@ func ParseNodeLink(raw string) *models.Node {
 		return nil
 	}
 
+	return node
+}
+
+// parseWireGuardLink fills a node from wireguard://<private key>@<host>:<port>?publickey=...&address=...&reserved=...
+func parseWireGuardLink(node *models.Node, u *url.URL, q url.Values) *models.Node {
+	get := func(names ...string) string {
+		for key, vals := range q {
+			for _, name := range names {
+				if strings.EqualFold(strings.ReplaceAll(key, "_", ""), name) && len(vals) > 0 && vals[0] != "" {
+					return strings.TrimSpace(vals[0])
+				}
+			}
+		}
+		return ""
+	}
+	key := func(v string) string {
+		v = strings.ReplaceAll(strings.TrimSpace(v), " ", "+") // an unescaped "+" is decoded as a space
+		if b, err := decodeBase64Any(v); err != nil || len(b) != 32 {
+			return ""
+		} else {
+			return base64.StdEncoding.EncodeToString(b)
+		}
+	}
+
+	private := get("privatekey", "secretkey")
+	if u.User != nil {
+		private = u.User.String()
+		if s, err := url.PathUnescape(private); err == nil {
+			private = s
+		}
+	}
+	node.PrivateKey = key(private)
+	if node.PrivateKey == "" || node.Server == "" {
+		return nil // without a key the connection is impossible
+	}
+	if u.Port() == "" {
+		node.Port = 51820
+	}
+	node.Protocol = "wireguard"
+	node.PeerPublicKey = key(get("publickey", "peerpublickey"))
+	node.PresharedKey = key(get("presharedkey"))
+	node.LocalAddress = warp.NormalizeAddresses(get("address", "ip", "localaddress"))
+	node.Reserved = warp.ParseReserved(get("reserved"))
+	if mtu, err := strconv.Atoi(get("mtu")); err == nil && mtu > 0 {
+		node.MTU = mtu
+	}
+
+	isCloudflare := strings.HasPrefix(node.Server, "162.159.") || strings.HasPrefix(node.Server, "188.114.") ||
+		strings.Contains(strings.ToLower(node.Server), "cloudflare")
+	node.ProtocolLabel = "WireGuard"
+	if isCloudflare {
+		node.ProtocolLabel = "Cloudflare WARP"
+	} else if node.PeerPublicKey == "" {
+		return nil // the default public key belongs to Cloudflare only
+	}
 	return node
 }

@@ -49,35 +49,95 @@ func (a *App) releaseGuardIfIdle() {
 	}
 }
 
+// tr returns the text in the interface language.
+func (a *App) tr(ru, en string) string {
+	if a.effectiveLanguage() == "en" {
+		return en
+	}
+	return ru
+}
+
+// notifyUser shows a message in the window, or as a Windows notification while the window is hidden.
 func (a *App) notifyUser(msg string) {
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "tray:error", msg)
 	}
+	if !mainWindowVisible() {
+		if tr := a.getTray(); tr != nil {
+			tr.Notify("VibeVPN", msg)
+		}
+	}
 }
 
-// onCoreExit runs when sing-box stops by itself. With the kill switch on, traffic stays blocked,
-// so try to restore the tunnel instead of leaving the user offline.
+var reconnectDelays = []time.Duration{time.Second, 3 * time.Second, 8 * time.Second, 15 * time.Second, 30 * time.Second}
+
+// onCoreExit runs when sing-box stops by itself.
 func (a *App) onCoreExit() {
 	a.updateTrayStatus()
 	go func() {
-		for i, delay := range []time.Duration{time.Second, 3 * time.Second, 8 * time.Second} {
-			time.Sleep(delay)
-			a.vpnMu.Lock()
-			if a.guard == nil || a.controller.IsRunning() {
-				a.vpnMu.Unlock()
-				return
-			}
-			if i == 0 {
-				a.notifyUser("VPN оборвался. Kill Switch заблокировал интернет, переподключаюсь…")
-			}
-			_, _, err := a.toggleVPNLocked(true)
+		a.vpnMu.Lock()
+		if time.Since(a.lastStart) < 30*time.Second {
+			a.quickCrashes++
+		} else {
+			a.quickCrashes = 0
+		}
+		attempt := a.quickCrashes
+		a.vpnMu.Unlock()
+		a.reconnect(attempt)
+	}()
+}
+
+// reconnect restores the tunnel after a failure, starting from the given attempt number.
+// With the kill switch on, traffic stays blocked, so it keeps trying until the user steps in.
+func (a *App) reconnect(attempt int) {
+	last := len(reconnectDelays) - 1
+	announce := attempt <= 1
+	for ; ; attempt++ {
+		time.Sleep(reconnectDelays[min(attempt, last)])
+
+		a.vpnMu.Lock()
+		if !a.wantVPN || a.controller.IsRunning() {
 			a.vpnMu.Unlock()
-			if err == nil {
-				return
+			return
+		}
+		blocked := a.guard != nil
+		giveUp := attempt > last && !blocked
+		if giveUp {
+			a.wantVPN = false
+			a.quickCrashes = 0
+		}
+		a.vpnMu.Unlock()
+
+		if giveUp {
+			a.notifyUser(a.tr("VPN отключился, переподключиться не удалось. Трафик идёт напрямую",
+				"The VPN is down and could not reconnect. Traffic goes directly"))
+			return
+		}
+		if attempt == last+1 {
+			a.notifyUser(a.tr("Переподключиться пока не удалось. Интернет заблокирован: дождитесь соединения или выключите Kill Switch в настройках",
+				"Could not reconnect yet. The internet is blocked: wait or turn off Kill Switch in the settings"))
+		}
+		if announce {
+			announce = false
+			if blocked {
+				a.notifyUser(a.tr("VPN оборвался. Kill Switch заблокировал интернет, переподключаюсь…",
+					"The VPN connection dropped. Kill Switch blocked the internet, reconnecting…"))
+			} else {
+				a.notifyUser(a.tr("VPN оборвался, переподключаюсь…", "The VPN connection dropped, reconnecting…"))
 			}
 		}
-		a.notifyUser("Переподключиться не удалось. Интернет заблокирован: подключитесь снова или выключите Kill Switch в настройках")
-	}()
+
+		a.vpnMu.Lock()
+		if !a.wantVPN || a.controller.IsRunning() {
+			a.vpnMu.Unlock()
+			return
+		}
+		_, _, err := a.toggleVPNLocked(true)
+		a.vpnMu.Unlock()
+		if err == nil {
+			return
+		}
+	}
 }
 
 // watchHostIPv6 rebuilds the config when IPv6 appears on the computer after connecting (for example, after

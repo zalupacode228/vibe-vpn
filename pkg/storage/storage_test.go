@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -165,5 +166,44 @@ func TestDamagedNodesFileFallsBackToMirror(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "nodes.json.corrupt")); err != nil {
 		t.Errorf("damaged file was not kept: %v", err)
+	}
+}
+
+func TestDamagedFilesAreKept(t *testing.T) {
+	dir := t.TempDir()
+	names := []string{"settings.json", "subscriptions.json", "rules.json", "custom_lists.json"}
+	s := NewStorageWithDir(dir)
+	for _, p := range []string{s.settingsPath, s.subsPath, s.rulesPath, s.listsPath} {
+		if err := os.WriteFile(p, []byte("{broken"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s = NewStorageWithDir(dir)
+	s.LoadSettings()
+	s.LoadSubscriptions()
+	s.LoadRules()
+	s.LoadCustomLists()
+	for i, p := range []string{s.settingsPath, s.subsPath, s.rulesPath, s.listsPath} {
+		if data, err := os.ReadFile(p + ".corrupt"); err != nil || string(data) != "{broken" {
+			t.Errorf("%s: no backup of the damaged file (%v)", names[i], err)
+		}
+	}
+}
+
+func TestUpdateCustomListsIsAtomic(t *testing.T) {
+	s := NewStorageWithDir(t.TempDir())
+	var wg sync.WaitGroup
+	for i := 0; i < 30; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = s.UpdateCustomLists(func(l []models.CustomList) []models.CustomList {
+				return append(l, models.CustomList{ID: strconv.Itoa(i)})
+			})
+		}()
+	}
+	wg.Wait()
+	if got := len(s.LoadCustomLists()); got != 30 {
+		t.Errorf("%d lists, want 30: some updates were lost", got)
 	}
 }

@@ -34,6 +34,8 @@ var (
 	procFindWindowW         = user32.NewProc("FindWindowW")
 	procShowWindow          = user32.NewProc("ShowWindow")
 	procSetForegroundWindow = user32.NewProc("SetForegroundWindow")
+	procIsWindowVisible     = user32.NewProc("IsWindowVisible")
+	procIsIconic            = user32.NewProc("IsIconic")
 
 	appMutexHandle uintptr
 )
@@ -52,6 +54,19 @@ func activateExistingWindow() {
 		procShowWindow.Call(hwnd, 9) // SW_RESTORE
 		procSetForegroundWindow.Call(hwnd)
 	}
+}
+
+// mainWindowVisible reports whether the user can see the program window now.
+func mainWindowVisible() bool {
+	wTitle, _ := syscall.UTF16PtrFromString("VPN")
+	hwnd, _, _ := procFindWindowW.Call(0, uintptr(unsafe.Pointer(wTitle)))
+	runtime.KeepAlive(wTitle)
+	if hwnd == 0 {
+		return false
+	}
+	visible, _, _ := procIsWindowVisible.Call(hwnd)
+	minimized, _, _ := procIsIconic.Call(hwnd)
+	return visible != 0 && minimized == 0
 }
 
 func releaseSingleInstanceMutex() {
@@ -188,7 +203,7 @@ func main() {
 	go func() {
 		<-sigChan
 		if app.ctx != nil {
-			wailsRuntime.Quit(app.ctx)
+			app.quit()
 		} else {
 			app.shutdown(context.Background())
 			os.Exit(0)
@@ -206,16 +221,16 @@ func main() {
 		Height:           740,
 		MinWidth:         480,
 		MinHeight:        720,
-		Frameless:         true,
-		HideWindowOnClose: true,
-		StartHidden:       isAutoStart,
-		BackgroundColour:  &options.RGBA{R: 20, G: 18, B: 24, A: 255},
+		Frameless:        true,
+		StartHidden:      isAutoStart,
+		BackgroundColour: &options.RGBA{R: 20, G: 18, B: 24, A: 255},
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
-		OnStartup:  app.startup,
-		OnDomReady: app.domReady,
-		OnShutdown: app.shutdown,
+		OnStartup:     app.startup,
+		OnDomReady:    app.domReady,
+		OnShutdown:    app.shutdown,
+		OnBeforeClose: app.beforeClose,
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: "e9f0c23a-7a54-4a57-b087-vpn-client-single",
 			OnSecondInstanceLaunch: func(secondInstanceData options.SecondInstanceData) {
