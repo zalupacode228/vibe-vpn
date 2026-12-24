@@ -179,7 +179,9 @@ func PingAllWithMode(nodes []models.Node, tunActive bool) map[string]int {
 	for _, n := range nodes {
 		hostKey := strings.ToLower(strings.TrimSpace(n.Server))
 		if ms := icmpResults[hostKey]; ms > 0 {
+			mu.Lock() // fallback goroutines started above write to the same map
 			results[n.ID] = ms
+			mu.Unlock()
 			continue
 		}
 		wg.Add(1)

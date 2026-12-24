@@ -2,7 +2,7 @@
 
 package autostart
 
-func Enable() error {
+func Enable(exePath, workDir string) error {
 	return nil
 }
 
@@ -12,8 +12,4 @@ func Disable() error {
 
 func IsEnabled() bool {
 	return false
-}
-
-func Sync(enable bool) error {
-	return nil
 }

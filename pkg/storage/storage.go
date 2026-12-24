@@ -98,6 +98,9 @@ func (s *Storage) loadSettingsLocked() models.Settings {
 
 	loaded := defaultSettings
 	if err := json.Unmarshal(data, &loaded); err != nil {
+		keepCorrupt(s.settingsPath, data)
+		copyVal := defaultSettings
+		s.settingsCache = &copyVal
 		return defaultSettings
 	}
 	if loaded.Language == "" {
@@ -184,6 +187,13 @@ func (s *Storage) saveSettingsLocked(settings models.Settings) error {
 	return atomicWriteFile(s.settingsPath, data, 0644)
 }
 
+// keepCorrupt saves a damaged file for manual recovery: the next save would overwrite it.
+func keepCorrupt(path string, data []byte) {
+	if len(strings.TrimSpace(string(data))) > 0 {
+		_ = os.WriteFile(path+".corrupt", data, 0600)
+	}
+}
+
 func cloneNodesSlice(src []models.Node) []models.Node {
 	if len(src) == 0 {
 		return []models.Node{}
@@ -220,8 +230,7 @@ func (s *Storage) loadNodesLocked() []models.Node {
 		}
 		var parsed []models.Node
 		if err := json.Unmarshal(data, &parsed); err != nil {
-			// Keep the damaged file for manual recovery: the next save would overwrite it.
-			_ = os.WriteFile(path+".corrupt", data, 0600)
+			keepCorrupt(path, data)
 			continue
 		}
 		if parsed != nil {
@@ -276,7 +285,9 @@ func (s *Storage) loadSubscriptionsLocked() []models.Subscription {
 		return []models.Subscription{}
 	}
 	var subs []models.Subscription
-	_ = json.Unmarshal(data, &subs)
+	if err := json.Unmarshal(data, &subs); err != nil {
+		keepCorrupt(s.subsPath, data)
+	}
 	if subs == nil {
 		return []models.Subscription{}
 	}
@@ -311,13 +322,18 @@ func (s *Storage) saveSubscriptionsLocked(subs []models.Subscription) error {
 func (s *Storage) LoadRules() []models.AppRule {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.loadRulesLocked()
+}
 
+func (s *Storage) loadRulesLocked() []models.AppRule {
 	data, err := os.ReadFile(s.rulesPath)
 	if err != nil {
 		return []models.AppRule{}
 	}
 	var rules []models.AppRule
-	_ = json.Unmarshal(data, &rules)
+	if err := json.Unmarshal(data, &rules); err != nil {
+		keepCorrupt(s.rulesPath, data)
+	}
 	for i := range rules {
 		if rules[i].IsEnabled {
 			rules[i].Enabled = true
@@ -329,7 +345,17 @@ func (s *Storage) LoadRules() []models.AppRule {
 func (s *Storage) SaveRules(rules []models.AppRule) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.saveRulesLocked(rules)
+}
 
+// UpdateRules changes application rules atomically. fn must not call other Storage methods.
+func (s *Storage) UpdateRules(fn func([]models.AppRule) []models.AppRule) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.saveRulesLocked(fn(s.loadRulesLocked()))
+}
+
+func (s *Storage) saveRulesLocked(rules []models.AppRule) error {
 	for i := range rules {
 		rules[i].IsEnabled = rules[i].Enabled
 	}
@@ -343,13 +369,18 @@ func (s *Storage) SaveRules(rules []models.AppRule) error {
 func (s *Storage) LoadCustomLists() []models.CustomList {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.loadCustomListsLocked()
+}
 
+func (s *Storage) loadCustomListsLocked() []models.CustomList {
 	data, err := os.ReadFile(s.listsPath)
 	if err != nil {
 		return []models.CustomList{}
 	}
 	var lists []models.CustomList
-	_ = json.Unmarshal(data, &lists)
+	if err := json.Unmarshal(data, &lists); err != nil {
+		keepCorrupt(s.listsPath, data)
+	}
 
 	// Populate domains and IPs from cached data files if empty
 	dataDir := filepath.Join(s.appDir, "custom_lists_data")
@@ -379,7 +410,17 @@ func (s *Storage) LoadCustomLists() []models.CustomList {
 func (s *Storage) SaveCustomLists(lists []models.CustomList) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.saveCustomListsLocked(lists)
+}
 
+// UpdateCustomLists changes rule lists atomically. fn must not call other Storage methods.
+func (s *Storage) UpdateCustomLists(fn func([]models.CustomList) []models.CustomList) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.saveCustomListsLocked(fn(s.loadCustomListsLocked()))
+}
+
+func (s *Storage) saveCustomListsLocked(lists []models.CustomList) error {
 	if lists == nil {
 		lists = []models.CustomList{}
 	}

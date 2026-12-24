@@ -26,6 +26,9 @@ type Node struct {
 	Insecure         bool                   `json:"insecure,omitempty"`
 	Obfs             string                 `json:"obfs,omitempty"`
 	ObfsPassword     string                 `json:"obfs_password,omitempty"`
+	ServerPorts      []string               `json:"server_ports,omitempty"` // Hysteria2 port hopping, "start:end"
+	Plugin           string                 `json:"plugin,omitempty"`       // Shadowsocks SIP003 plugin
+	PluginOpts       string                 `json:"plugin_opts,omitempty"`
 	SubscriptionID   string                 `json:"subscription_id,omitempty"`
 	SubscriptionName string                 `json:"subscription_name,omitempty"`
 	Ping             int                    `json:"ping"`
@@ -34,6 +37,7 @@ type Node struct {
 	PeerPublicKey    string                 `json:"peer_public_key,omitempty"`
 	PresharedKey     string                 `json:"preshared_key,omitempty"`
 	LocalAddress     string                 `json:"local_address,omitempty"`
+	MTU              int                    `json:"mtu,omitempty"`
 	Reserved         []int                  `json:"reserved,omitempty"`
 	RawOutbound      map[string]interface{} `json:"raw_outbound,omitempty"`
 	AWG              map[string]interface{} `json:"awg,omitempty"`
@@ -156,6 +160,8 @@ type TrafficStats struct {
 	IP        string `json:"ip"`
 	NodeName  string `json:"node_name"`
 	Mode      string `json:"mode"`
+	// WarpFailed is set when WARP Detour is enabled but the running connection works without it.
+	WarpFailed bool `json:"warp_failed"`
 }
 
 type ConnectionGroup struct {

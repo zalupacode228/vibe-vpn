@@ -5,26 +5,49 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 	"vibe-go/pkg/models"
 )
 
+var awgRange = regexp.MustCompile(`^\d{1,10}\s*-\s*\d{1,10}$`)
+
+// NormalizeAddresses cleans a comma-separated address list and adds the missing /32 or /128 masks.
+func NormalizeAddresses(list string) string {
+	var out []string
+	for _, addr := range strings.Split(list, ",") {
+		addr = strings.TrimSpace(addr)
+		if ip := net.ParseIP(addr); ip != nil {
+			if ip4 := ip.To4(); ip4 != nil {
+				addr = ip4.String() + "/32"
+			} else {
+				addr = ip.String() + "/128"
+			}
+		}
+		if addr != "" {
+			out = append(out, addr)
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
 // ParseWireguardConf parses a standard WireGuard or AmneziaWG (AWG) configuration file (.conf).
 func ParseWireguardConf(content string, fileName string) (*models.Node, error) {
+	// Notepad and some panels put a BOM at the start, which hid the [Interface] line.
+	content = strings.TrimPrefix(content, "\uFEFF")
 	scanner := bufio.NewScanner(strings.NewReader(content))
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024) // I1-I5 packets can be long
 	var section string
 
 	var privateKey string
 	var addresses []string
-	var dnsServers []string
 	var mtu int
 
 	// AWG parameters
-	var jc, jmin, jmax, s1, s2, s3, s4, h1, h2, h3, h4 int
-	var i1 string
-	hasAWG := false
+	awgMap := map[string]interface{}{}
+	awgInt := func(key string) int { n, _ := awgMap[key].(int); return n }
 
 	// Peer parameters
 	var peerPublicKey string
@@ -47,7 +70,7 @@ func ParseWireguardConf(content string, fileName string) (*models.Node, error) {
 			if strings.HasPrefix(lowerComment, "reserved") || strings.HasPrefix(lowerComment, "clientid") || strings.HasPrefix(lowerComment, "client_id") {
 				parts := strings.SplitN(commentContent, "=", 2)
 				if len(parts) == 2 && !hasReserved {
-					if res := parseReservedField(parts[1]); len(res) >= 3 {
+					if res := ParseReserved(parts[1]); len(res) >= 3 {
 						reserved = res
 						hasReserved = true
 					}
@@ -87,92 +110,33 @@ func ParseWireguardConf(content string, fileName string) (*models.Node, error) {
 			case "privatekey", "private_key":
 				privateKey = val
 			case "address":
-				for _, addr := range strings.Split(val, ",") {
-					addr = strings.TrimSpace(addr)
-					if addr == "" {
-						continue
-					}
-					if !strings.Contains(addr, "/") {
-						if ip := net.ParseIP(addr); ip != nil {
-							if ip.To4() != nil {
-								addr = ip.To4().String() + "/32"
-							} else {
-								addr = ip.String() + "/128"
-							}
-						}
-					}
-					addresses = append(addresses, addr)
-				}
-			case "dns":
-				for _, d := range strings.Split(val, ",") {
-					d = strings.TrimSpace(d)
-					if d != "" {
-						dnsServers = append(dnsServers, d)
-					}
+				if norm := NormalizeAddresses(val); norm != "" {
+					addresses = append(addresses, norm)
 				}
 			case "mtu":
 				if n, err := strconv.Atoi(val); err == nil {
 					mtu = n
 				}
 			// AmneziaWG obfuscation parameters
-			case "jc":
-				if n, err := strconv.Atoi(val); err == nil {
-					jc = n
-					hasAWG = true
+			case "jc", "jmin", "jmax", "s1", "s2", "s3", "s4":
+				if n, err := strconv.Atoi(val); err == nil && n != 0 {
+					awgMap[key] = n
 				}
-			case "jmin":
-				if n, err := strconv.Atoi(val); err == nil {
-					jmin = n
-					hasAWG = true
+			case "h1", "h2", "h3", "h4":
+				// AmneziaWG 2.0 allows a range ("100-200") here
+				if n, err := strconv.ParseUint(val, 10, 32); err == nil {
+					if n != 0 {
+						awgMap[key] = int(n)
+					}
+				} else if awgRange.MatchString(val) {
+					awgMap[key] = strings.ReplaceAll(val, " ", "")
+				} else {
+					return nil, fmt.Errorf("некорректное значение %s: %q", strings.ToUpper(key), val)
 				}
-			case "jmax":
-				if n, err := strconv.Atoi(val); err == nil {
-					jmax = n
-					hasAWG = true
+			case "i1", "i2", "i3", "i4", "i5":
+				if val != "" {
+					awgMap[key] = val
 				}
-			case "s1":
-				if n, err := strconv.Atoi(val); err == nil {
-					s1 = n
-					hasAWG = true
-				}
-			case "s2":
-				if n, err := strconv.Atoi(val); err == nil {
-					s2 = n
-					hasAWG = true
-				}
-			case "s3":
-				if n, err := strconv.Atoi(val); err == nil {
-					s3 = n
-					hasAWG = true
-				}
-			case "s4":
-				if n, err := strconv.Atoi(val); err == nil {
-					s4 = n
-					hasAWG = true
-				}
-			case "h1":
-				if n, err := strconv.Atoi(val); err == nil {
-					h1 = n
-					hasAWG = true
-				}
-			case "h2":
-				if n, err := strconv.Atoi(val); err == nil {
-					h2 = n
-					hasAWG = true
-				}
-			case "h3":
-				if n, err := strconv.Atoi(val); err == nil {
-					h3 = n
-					hasAWG = true
-				}
-			case "h4":
-				if n, err := strconv.Atoi(val); err == nil {
-					h4 = n
-					hasAWG = true
-				}
-			case "i1":
-				i1 = val
-				hasAWG = true
 			}
 
 		case "peer":
@@ -198,7 +162,7 @@ func ParseWireguardConf(content string, fileName string) (*models.Node, error) {
 				}
 			case "reserved", "clientid", "client_id":
 				if !hasReserved {
-					if res := parseReservedField(val); len(res) >= 3 {
+					if res := ParseReserved(val); len(res) >= 3 {
 						reserved = res
 						hasReserved = true
 					}
@@ -213,6 +177,9 @@ func ParseWireguardConf(content string, fileName string) (*models.Node, error) {
 	if peerPublicKey == "" {
 		return nil, fmt.Errorf("в конфигурации не найден PublicKey в секции [Peer]")
 	}
+
+	hasAWG := len(awgMap) > 0
+	i1, _ := awgMap["i1"].(string)
 
 	// Parse Endpoint into host and port
 	serverHost := "162.159.192.1"
@@ -267,45 +234,8 @@ func ParseWireguardConf(content string, fileName string) (*models.Node, error) {
 		nodeName = protoLabel
 	}
 
-	var awgMap map[string]interface{}
-	if hasAWG {
-		awgMap = map[string]interface{}{}
-		if jc != 0 {
-			awgMap["jc"] = jc
-		}
-		if jmin != 0 {
-			awgMap["jmin"] = jmin
-		}
-		if jmax != 0 {
-			awgMap["jmax"] = jmax
-		}
-		if s1 != 0 {
-			awgMap["s1"] = s1
-		}
-		if s2 != 0 {
-			awgMap["s2"] = s2
-		}
-		if s3 != 0 {
-			awgMap["s3"] = s3
-		}
-		if s4 != 0 {
-			awgMap["s4"] = s4
-		}
-		if h1 != 0 {
-			awgMap["h1"] = h1
-		}
-		if h2 != 0 {
-			awgMap["h2"] = h2
-		}
-		if h3 != 0 {
-			awgMap["h3"] = h3
-		}
-		if h4 != 0 {
-			awgMap["h4"] = h4
-		}
-		if i1 != "" {
-			awgMap["i1"] = i1
-		}
+	if !hasAWG {
+		awgMap = nil
 	}
 
 	node := &models.Node{
@@ -322,36 +252,33 @@ func ParseWireguardConf(content string, fileName string) (*models.Node, error) {
 		SubscriptionName: "Custom WARP / WireGuard",
 		Ping:             0,
 		AWG:              awgMap,
-		JC:               jc,
-		Jmin:             jmin,
-		Jmax:             jmax,
-		S1:               s1,
-		S2:               s2,
-		S3:               s3,
-		S4:               s4,
-		H1:               h1,
-		H2:               h2,
-		H3:               h3,
-		H4:               h4,
+		JC:               awgInt("jc"),
+		Jmin:             awgInt("jmin"),
+		Jmax:             awgInt("jmax"),
+		S1:               awgInt("s1"),
+		S2:               awgInt("s2"),
+		S3:               awgInt("s3"),
+		S4:               awgInt("s4"),
+		H1:               awgInt("h1"),
+		H2:               awgInt("h2"),
+		H3:               awgInt("h3"),
+		H4:               awgInt("h4"),
 		I1:               i1,
 	}
 
 	if hasReserved {
 		node.Reserved = reserved
 	}
-	if mtu > 0 {
-		// can be used if needed
-	}
-	_ = dnsServers
+	node.MTU = mtu
 
 	return node, nil
 }
 
-// parseReservedField parses various Reserved/ClientID formats:
+// ParseReserved parses various Reserved/ClientID formats:
 // 1) "1, 2, 3" or "1,2,3"
 // 2) "[1, 2, 3]"
 // 3) Base64 encoded string e.g. "AQID"
-func parseReservedField(val string) []int {
+func ParseReserved(val string) []int {
 	val = strings.TrimSpace(val)
 	val = strings.Trim(val, "[]\"'")
 

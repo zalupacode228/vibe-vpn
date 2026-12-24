@@ -270,6 +270,7 @@ func (a *App) DownloadAndApplyUpdate(downloadURL string) error {
 
 	a.vpnMu.Lock()
 	a.cancelConfigReload()
+	a.wantVPN = false
 	if a.controller != nil {
 		_ = a.controller.Stop()
 	}

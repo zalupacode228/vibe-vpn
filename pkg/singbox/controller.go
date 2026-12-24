@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -38,7 +39,11 @@ type Controller struct {
 	totalDown     int64
 	totalUp       int64
 	stopTraffic   chan struct{}
+	apiPort       int // control API port of the running core
+	probePort     int // probe proxy port of the running core
 }
+
+const maxLogBytes = 10 * 1024 * 1024
 
 func NewController() *Controller {
 	return &Controller{
@@ -76,6 +81,43 @@ func (c *Controller) killOrphans() {
 	if procmon.KillByPath(c.corePath, legacy) > 0 {
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// ProbePort returns the port of the local proxy used to check the exit IP.
+func (c *Controller) ProbePort() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.probePort
+}
+
+func (c *Controller) apiURL(path string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return fmt.Sprintf("http://127.0.0.1:%d%s", c.apiPort, path)
+}
+
+// Check lets the core validate a config without starting it, so a bad config never replaces a working connection.
+func (c *Controller) Check(configBytes []byte) error {
+	corePath := c.CorePath()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, corePath, "check", "-c", "stdin")
+	cmd.Stdin = bytes.NewReader(configBytes)
+	cmd.Dir = filepath.Dir(corePath)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x08000000, HideWindow: true} // CREATE_NO_WINDOW
+	out, err := cmd.CombinedOutput()
+	var exitErr *exec.ExitError
+	if err == nil || ctx.Err() != nil || !errors.As(err, &exitErr) {
+		return nil // valid, or the check itself could not run: Start reports the real problem
+	}
+	msg := strings.TrimSpace(ansiRegex.ReplaceAllString(string(out), ""))
+	if i := strings.LastIndex(msg, "FATAL"); i >= 0 {
+		msg = msg[i+len("FATAL"):]
+		if j := strings.Index(msg, "] "); j >= 0 {
+			msg = msg[j+2:]
+		}
+	}
+	return fmt.Errorf("ядро не приняло настройки: %s", msg)
 }
 
 func (c *Controller) Start(configBytes []byte) error {
@@ -143,6 +185,7 @@ func (c *Controller) Start(configBytes []byte) error {
 
 	c.cmd = cmd
 	c.exitCh = exitChan
+	c.apiPort, c.probePort = configPorts(configBytes)
 	c.logFile = logFile
 	c.isRunning = true
 	c.status = "Подключено"
@@ -270,8 +313,12 @@ func (c *Controller) MeasureProxyDelay(outboundTag string, timeout time.Duration
 	}
 
 	var lastErr error
+	tagExists := false
 outer:
 	for _, tag := range tags {
+		if tagExists {
+			break // a dead WARP must not look alive because the server behind it answers
+		}
 		for _, testURL := range probeTargets {
 			rem := time.Until(deadline)
 			if rem < 500*time.Millisecond {
@@ -288,12 +335,12 @@ outer:
 				attemptMs = remMs
 			}
 
-			apiURL := fmt.Sprintf(
-				"http://127.0.0.1:9090/proxies/%s/delay?url=%s&timeout=%d",
+			apiURL := c.apiURL(fmt.Sprintf(
+				"/proxies/%s/delay?url=%s&timeout=%d",
 				url.PathEscape(tag),
 				url.QueryEscape(testURL),
 				attemptMs,
-			)
+			))
 			reqCtx, reqCancel := context.WithTimeout(ctx, time.Duration(attemptMs)*time.Millisecond+700*time.Millisecond)
 			req, err := http.NewRequestWithContext(reqCtx, "GET", apiURL, nil)
 			if err != nil {
@@ -333,6 +380,7 @@ outer:
 			if resp.StatusCode == http.StatusNotFound {
 				break
 			}
+			tagExists = true
 		}
 	}
 	if lastErr == nil {
@@ -351,12 +399,13 @@ func (c *Controller) pollTraffic(stop chan struct{}) {
 
 	// Dedicated streaming client without short per-request timeout; cancelled via ctx on Stop.
 	streamClient := &http.Client{}
+	ticks := 0
 
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		req, err := http.NewRequestWithContext(ctx, "GET", "http://127.0.0.1:9090/traffic", nil)
+		req, err := http.NewRequestWithContext(ctx, "GET", c.apiURL("/traffic"), nil)
 		if err != nil {
 			return
 		}
@@ -379,6 +428,11 @@ func (c *Controller) pollTraffic(stop chan struct{}) {
 			}
 			if err := dec.Decode(&t); err != nil {
 				break
+			}
+			if ticks++; ticks%60 == 0 { // about once a minute
+				if st, err := os.Stat(c.logPath); err == nil && st.Size() > maxLogBytes {
+					_ = c.ClearLogs()
+				}
 			}
 			select {
 			case <-stop:
@@ -429,7 +483,7 @@ func (c *Controller) GetConnections() ([]models.ConnectionGroup, error) {
 	if client == nil {
 		client = &http.Client{Timeout: 2 * time.Second}
 	}
-	req, err := http.NewRequest("GET", "http://127.0.0.1:9090/connections", nil)
+	req, err := http.NewRequest("GET", c.apiURL("/connections"), nil)
 	if err != nil {
 		return []models.ConnectionGroup{}, err
 	}

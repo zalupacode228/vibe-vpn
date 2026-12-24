@@ -53,6 +53,7 @@ export namespace models {
 	    ip: string;
 	    node_name: string;
 	    mode: string;
+	    warp_failed: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new TrafficStats(source);
@@ -69,6 +70,7 @@ export namespace models {
 	        this.ip = source["ip"];
 	        this.node_name = source["node_name"];
 	        this.mode = source["mode"];
+	        this.warp_failed = source["warp_failed"];
 	    }
 	}
 	export class Subscription {
@@ -127,6 +129,9 @@ export namespace models {
 	    insecure?: boolean;
 	    obfs?: string;
 	    obfs_password?: string;
+	    server_ports?: string[];
+	    plugin?: string;
+	    plugin_opts?: string;
 	    subscription_id?: string;
 	    subscription_name?: string;
 	    ping: number;
@@ -135,6 +140,7 @@ export namespace models {
 	    peer_public_key?: string;
 	    preshared_key?: string;
 	    local_address?: string;
+	    mtu?: number;
 	    reserved?: number[];
 	    raw_outbound?: Record<string, any>;
 	    awg?: Record<string, any>;
@@ -182,6 +188,9 @@ export namespace models {
 	        this.insecure = source["insecure"];
 	        this.obfs = source["obfs"];
 	        this.obfs_password = source["obfs_password"];
+	        this.server_ports = source["server_ports"];
+	        this.plugin = source["plugin"];
+	        this.plugin_opts = source["plugin_opts"];
 	        this.subscription_id = source["subscription_id"];
 	        this.subscription_name = source["subscription_name"];
 	        this.ping = source["ping"];
@@ -190,6 +199,7 @@ export namespace models {
 	        this.peer_public_key = source["peer_public_key"];
 	        this.preshared_key = source["preshared_key"];
 	        this.local_address = source["local_address"];
+	        this.mtu = source["mtu"];
 	        this.reserved = source["reserved"];
 	        this.raw_outbound = source["raw_outbound"];
 	        this.awg = source["awg"];

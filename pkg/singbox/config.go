@@ -1,16 +1,18 @@
 package singbox
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"vibe-go/pkg/models"
 )
-
-const ProbePort = 10809
 
 // Addresses of the TUN adapter. The kill switch uses them to recognise tunnelled traffic.
 const (
@@ -55,7 +57,9 @@ var appDomains = map[string][]string{
 }
 
 type ConfigBuilder struct {
-	warpNode *models.Node
+	warpNode   *models.Node
+	warpActive bool
+	resolved   map[string][]net.IP // last known addresses of VPN servers
 }
 
 func NewConfigBuilder() *ConfigBuilder {
@@ -64,6 +68,44 @@ func NewConfigBuilder() *ConfigBuilder {
 
 func (b *ConfigBuilder) SetWarpNode(wn *models.Node) {
 	b.warpNode = wn
+}
+
+// WarpActive reports whether the last generated config sends traffic through WARP Detour.
+func (b *ConfigBuilder) WarpActive() bool {
+	return b.warpActive
+}
+
+// SupportsWarpDetour reports whether WARP Detour can work on top of this node.
+// WireGuard and MASQUE nodes already are tunnels of the same kind.
+func SupportsWarpDetour(node *models.Node) bool {
+	if node == nil || node.PrivateKey != "" {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(node.Protocol)) {
+	case "wireguard", "warp", "masque":
+		return false
+	}
+	return true
+}
+
+var lookupIP = func(host string) ([]net.IP, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return net.DefaultResolver.LookupIP(ctx, "ip", host)
+}
+
+// resolveServer looks up a VPN server. If DNS does not answer (for example, while the kill switch
+// blocks it during a reconnect), the last known addresses are used.
+func (b *ConfigBuilder) resolveServer(host string) []net.IP {
+	ips, err := lookupIP(host)
+	if err != nil || len(ips) == 0 {
+		return b.resolved[host]
+	}
+	if b.resolved == nil {
+		b.resolved = map[string][]net.IP{}
+	}
+	b.resolved[host] = ips
+	return ips
 }
 
 func (b *ConfigBuilder) GenerateConfig(
@@ -100,6 +142,7 @@ func (b *ConfigBuilder) GenerateConfig(
 	warpDetourActive := settings.WarpDetour && node != nil && !isWireguard && !isMasque &&
 		b.warpNode != nil && strings.ToLower(strings.TrimSpace(b.warpNode.Protocol)) != "masque" &&
 		isValidWGKey(b.warpNode.PrivateKey)
+	b.warpActive = warpDetourActive
 	if warpDetourActive {
 		targetOutbound = "warp-detour"
 		warpPrivKey := strings.TrimSpace(b.warpNode.PrivateKey)
@@ -184,7 +227,7 @@ func (b *ConfigBuilder) GenerateConfig(
 			"address":     localAddrs,
 			"private_key": node.PrivateKey,
 			"peers":       []interface{}{peerObj},
-			"mtu":         1280,
+			"mtu":         tunnelMTU(node.MTU),
 		}
 
 		// AmneziaWG obfuscation parameters supported by sing-box-lx
@@ -377,16 +420,19 @@ func (b *ConfigBuilder) GenerateConfig(
 			}
 		} else if nodeType == "ss" || nodeType == "shadowsocks" {
 			proxyOut["type"] = "shadowsocks"
-			method := node.Encryption
-			if method == "" {
-				method = "aes-256-gcm"
+			proxyOut["method"] = shadowsocksMethod(node.Encryption)
+			if node.Plugin != "" {
+				proxyOut["plugin"] = node.Plugin
+				proxyOut["plugin_opts"] = node.PluginOpts
 			}
-			proxyOut["method"] = method
 			if node.Password != "" {
 				proxyOut["password"] = node.Password
 			}
 		} else if nodeType == "hysteria2" || nodeType == "hy2" {
 			proxyOut["type"] = "hysteria2"
+			if len(node.ServerPorts) > 0 {
+				proxyOut["server_ports"] = node.ServerPorts
+			}
 			if node.Password != "" {
 				proxyOut["password"] = node.Password
 			}
@@ -432,18 +478,16 @@ func (b *ConfigBuilder) GenerateConfig(
 				bypassDomains = append(bypassDomains, cand)
 			}
 			// Attempt to resolve IP to exclude from tunnel
-			if ips, err := net.LookupIP(cand); err == nil {
-				for _, ip := range ips {
-					if settings.BlockIPv6 && ip.To4() == nil {
-						continue
-					}
-					ipStr := ip.String()
-					if ip4 := ip.To4(); ip4 != nil {
-						ipStr = ip4.String()
-					}
-					if !contains(bypassIPs, ipStr) {
-						bypassIPs = append(bypassIPs, ipStr)
-					}
+			for _, ip := range b.resolveServer(cand) {
+				if settings.BlockIPv6 && ip.To4() == nil {
+					continue
+				}
+				ipStr := ip.String()
+				if ip4 := ip.To4(); ip4 != nil {
+					ipStr = ip4.String()
+				}
+				if !contains(bypassIPs, ipStr) {
+					bypassIPs = append(bypassIPs, ipStr)
 				}
 			}
 		}
@@ -728,52 +772,17 @@ func (b *ConfigBuilder) GenerateConfig(
 		finalDNS = "direct-dns"
 	}
 
-	remoteDNSServer := map[string]interface{}{
-		"tag":    "remote-dns",
-		"type":   "https",
-		"server": "8.8.8.8",
-		"path":   "/dns-query",
-	}
-	if settings.RemoteDNS != "" {
-		rDNS := strings.TrimSpace(settings.RemoteDNS)
-		if strings.HasPrefix(rDNS, "https://") {
-			if u, err := url.Parse(rDNS); err == nil && u.Hostname() != "" {
-				path := u.Path
-				if path == "" {
-					path = "/dns-query"
-				}
-				remoteDNSServer["server"] = u.Hostname()
-				if p, err := strconv.Atoi(u.Port()); err == nil && p > 0 {
-					remoteDNSServer["server_port"] = p
-				}
-				remoteDNSServer["path"] = path
-				remoteDNSServer["type"] = "https"
-				if net.ParseIP(u.Hostname()) == nil {
-					remoteDNSServer["domain_resolver"] = "direct-dns"
-				}
-			}
-		} else if strings.HasPrefix(rDNS, "tls://") {
-			rawHost := strings.TrimPrefix(rDNS, "tls://")
-			host, port := splitDNSHostPort(rawHost)
-			remoteDNSServer["type"] = "tls"
-			remoteDNSServer["server"] = host
-			if port > 0 {
-				remoteDNSServer["server_port"] = port
-			}
-			delete(remoteDNSServer, "path")
-			if net.ParseIP(host) == nil {
-				remoteDNSServer["domain_resolver"] = "direct-dns"
-			}
-		} else {
-			rawHost := strings.TrimPrefix(rDNS, "udp://")
-			host, port := splitDNSHostPort(rawHost)
-			remoteDNSServer["server"] = host
-			if port > 0 {
-				remoteDNSServer["server_port"] = port
-			}
-			remoteDNSServer["type"] = "udp"
-			delete(remoteDNSServer, "path")
+	remoteDNSServer, err := ParseDNSServer(settings.RemoteDNS)
+	if err != nil || remoteDNSServer == nil {
+		remoteDNSServer = map[string]interface{}{
+			"type":   "https",
+			"server": "8.8.8.8",
+			"path":   "/dns-query",
 		}
+	}
+	remoteDNSServer["tag"] = "remote-dns"
+	if host, _ := remoteDNSServer["server"].(string); net.ParseIP(host) == nil {
+		remoteDNSServer["domain_resolver"] = "direct-dns"
 	}
 	if isWireguard || isMasque {
 		if settings.RemoteDNS == "" {
@@ -788,31 +797,20 @@ func (b *ConfigBuilder) GenerateConfig(
 		remoteDNSServer["detour"] = targetOutbound
 	}
 
-	var directDNSServer map[string]interface{}
-	dDNS := strings.TrimSpace(settings.DirectDNS)
-	if dDNS == "" || strings.EqualFold(dDNS, "local") {
+	directDNSServer, err := ParseDNSServer(settings.DirectDNS)
+	if err != nil || directDNSServer == nil { // empty, "local" or unusable
 		if settings.BypassRU {
 			directDNSServer = map[string]interface{}{
-				"tag":    "direct-dns",
 				"type":   "udp",
 				"server": "77.88.8.8",
 			}
 		} else {
-			directDNSServer = map[string]interface{}{
-				"tag":  "direct-dns",
-				"type": "local",
-			}
+			directDNSServer = map[string]interface{}{"type": "local"}
 		}
-	} else {
-		host, port := splitDNSHostPort(strings.TrimPrefix(dDNS, "udp://"))
-		directDNSServer = map[string]interface{}{
-			"tag":    "direct-dns",
-			"type":   "udp",
-			"server": host,
-		}
-		if port > 0 {
-			directDNSServer["server_port"] = port
-		}
+	}
+	directDNSServer["tag"] = "direct-dns"
+	if host, ok := directDNSServer["server"].(string); ok && net.ParseIP(host) == nil {
+		directDNSServer["domain_resolver"] = "local-dns"
 	}
 
 	dnsServers := []map[string]interface{}{
@@ -828,7 +826,7 @@ func (b *ConfigBuilder) GenerateConfig(
 	if tunMTU <= 0 {
 		tunMTU = settings.TunMTU
 	}
-	if tunMTU <= 0 || tunMTU > 1500 {
+	if tunMTU < minTunMTU || tunMTU > 1500 {
 		tunMTU = 1400
 	}
 
@@ -850,6 +848,9 @@ func (b *ConfigBuilder) GenerateConfig(
 	if !settings.BlockIPv6 && hostIPv6Detector() {
 		tunAddresses = append(tunAddresses, TunAddr6+"/126")
 	}
+
+	apiPort := pickLocalPort(defaultAPIPort)
+	probePort := pickLocalPort(defaultProbePort)
 
 	config := map[string]interface{}{
 		"log": map[string]interface{}{
@@ -878,7 +879,7 @@ func (b *ConfigBuilder) GenerateConfig(
 				"type":        "mixed",
 				"tag":         "internal-probe",
 				"listen":      "127.0.0.1",
-				"listen_port": ProbePort,
+				"listen_port": probePort,
 				"users":       []map[string]string{{"username": ProbeUser, "password": ProbePass}},
 			},
 		},
@@ -892,7 +893,7 @@ func (b *ConfigBuilder) GenerateConfig(
 		},
 		"experimental": map[string]interface{}{
 			"clash_api": map[string]interface{}{
-				"external_controller": "127.0.0.1:9090",
+				"external_controller": net.JoinHostPort("127.0.0.1", strconv.Itoa(apiPort)),
 				"external_ui":         "",
 				"secret":              ClashSecret,
 				"default_mode":        "rule",
@@ -905,6 +906,51 @@ func (b *ConfigBuilder) GenerateConfig(
 	}
 
 	return json.MarshalIndent(config, "", "  ")
+}
+
+// Smaller values break ordinary traffic.
+const minTunMTU = 576
+
+func tunnelMTU(mtu int) int {
+	if mtu < minTunMTU || mtu > 1500 {
+		return 1280
+	}
+	return mtu
+}
+
+// utlsFingerprint maps a link's "fp" value to one the core knows. Reality does not work without uTLS.
+func utlsFingerprint(fp string, reality bool) string {
+	fp = strings.ToLower(strings.TrimSpace(fp))
+	switch fp {
+	case "chrome", "firefox", "edge", "safari", "360", "qq", "ios", "android", "random", "randomized":
+		return fp
+	case "", "unsafe", "none":
+		if !reality {
+			return ""
+		}
+	}
+	for _, browser := range []string{"firefox", "edge", "safari", "360", "qq", "ios", "android"} {
+		if strings.Contains(fp, browser) { // Xray names such as "hellofirefox_120"
+			return browser
+		}
+	}
+	return "chrome"
+}
+
+// shadowsocksMethod converts cipher names used by Xray and older clients to the names the core knows.
+func shadowsocksMethod(method string) string {
+	method = strings.ToLower(strings.TrimSpace(method))
+	switch method {
+	case "":
+		return "aes-256-gcm"
+	case "chacha20-poly1305":
+		return "chacha20-ietf-poly1305"
+	case "xchacha20-poly1305":
+		return "xchacha20-ietf-poly1305"
+	case "plain":
+		return "none"
+	}
+	return method
 }
 
 func buildTLSMap(node *models.Node, serverSNI string, enabled bool) map[string]interface{} {
@@ -920,13 +966,14 @@ func buildTLSMap(node *models.Node, serverSNI string, enabled bool) map[string]i
 	if len(node.ALPN) > 0 {
 		tlsMap["alpn"] = node.ALPN
 	}
-	if node.Fingerprint != "" {
+	isReality := strings.EqualFold(strings.TrimSpace(node.Security), "reality")
+	if fp := utlsFingerprint(node.Fingerprint, isReality); fp != "" {
 		tlsMap["utls"] = map[string]interface{}{
 			"enabled":     true,
-			"fingerprint": node.Fingerprint,
+			"fingerprint": fp,
 		}
 	}
-	if node.Security == "reality" {
+	if isReality {
 		tlsMap["reality"] = map[string]interface{}{
 			"enabled":    true,
 			"public_key": node.PublicKey,
@@ -1107,15 +1154,60 @@ func contains(arr []string, val string) bool {
 	return false
 }
 
-func splitDNSHostPort(raw string) (string, int) {
+var dnsHostname = regexp.MustCompile(`^(?i)[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)+$`)
+
+// ParseDNSServer converts a user-entered DNS address to a sing-box server without a tag.
+// Supported: an IP or host with an optional port, and udp://, tcp://, tls://, quic://, https://, h3:// addresses.
+// It returns nil without an error for an empty value and for "local" (the system resolver).
+func ParseDNSServer(raw string) (map[string]interface{}, error) {
+	raw, _, _ = strings.Cut(raw, ",") // of several addresses the first is used
 	raw = strings.TrimSpace(raw)
-	if host, portStr, err := net.SplitHostPort(raw); err == nil {
-		if p, err := strconv.Atoi(portStr); err == nil && p > 0 {
-			return host, p
-		}
-		return host, 0
+	if raw == "" || strings.EqualFold(raw, "local") {
+		return nil, nil
 	}
-	return strings.Trim(raw, "[]"), 0
+	bad := fmt.Errorf("неверный адрес DNS: %q", raw)
+
+	kind, rest := "udp", raw
+	if scheme, after, ok := strings.Cut(raw, "://"); ok {
+		kind, rest = strings.ToLower(scheme), after
+	}
+	path := ""
+	switch kind {
+	case "https", "h3":
+		if i := strings.IndexByte(rest, '/'); i >= 0 {
+			rest, path = rest[:i], rest[i:]
+		}
+		if path == "" || path == "/" {
+			path = "/dns-query"
+		}
+	case "udp", "tcp", "tls", "quic":
+		rest = strings.TrimSuffix(rest, "/")
+	default:
+		return nil, bad
+	}
+
+	host, port := strings.Trim(rest, "[]"), 0
+	if net.ParseIP(host) == nil {
+		if h, p, err := net.SplitHostPort(rest); err == nil {
+			n, err := strconv.Atoi(p)
+			if err != nil || n < 1 || n > 65535 {
+				return nil, bad
+			}
+			host, port = h, n
+		}
+	}
+	if net.ParseIP(host) == nil && !dnsHostname.MatchString(host) {
+		return nil, bad
+	}
+
+	server := map[string]interface{}{"type": kind, "server": host}
+	if port > 0 {
+		server["server_port"] = port
+	}
+	if path != "" {
+		server["path"] = path
+	}
+	return server, nil
 }
 
 var hostIPv6Detector = detectHostGlobalIPv6

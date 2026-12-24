@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 	"vibe-go/pkg/models"
 	"vibe-go/pkg/singbox"
 	"vibe-go/pkg/storage"
@@ -286,5 +287,143 @@ func TestNodesConfigEqual(t *testing.T) {
 	changedPort.Port = 8443
 	if nodesConfigEqual(base, changedPort) {
 		t.Fatalf("expected port change to be detected as config diff")
+	}
+}
+
+func newTestApp(t *testing.T) *App {
+	return &App{
+		storage:    storage.NewStorageWithDir(t.TempDir()),
+		controller: singbox.NewController(),
+		builder:    singbox.NewConfigBuilder(),
+	}
+}
+
+// The UI sends the whole settings object, and its copy of the active node may be outdated.
+func TestSaveSettingsKeepsActiveNode(t *testing.T) {
+	a := newTestApp(t)
+	_ = a.storage.SaveNodes([]models.Node{{ID: "a"}, {ID: "b"}})
+	a.activeNodeID = "b"
+	s := a.storage.LoadSettings()
+	s.ActiveNodeID = "a"
+	s.SplitMode = "global"
+	if err := a.SaveSettings(s); err != nil {
+		t.Fatal(err)
+	}
+	if saved := a.storage.LoadSettings(); a.activeNodeID != "b" || saved.ActiveNodeID != "b" || saved.SplitMode != "global" {
+		t.Errorf("active %q, saved %q, mode %q", a.activeNodeID, saved.ActiveNodeID, saved.SplitMode)
+	}
+}
+
+func TestSaveSettingsValidatesOnlyChangedFields(t *testing.T) {
+	a := newTestApp(t)
+	s := a.storage.LoadSettings()
+	s.RemoteDNS = "мусор" // saved by an older version
+	_ = a.storage.SaveSettings(s)
+
+	s.BlockIPv6 = !s.BlockIPv6
+	if err := a.SaveSettings(s); err != nil {
+		t.Errorf("an old bad value must not block other settings: %v", err)
+	}
+	for name, change := range map[string]func(*models.Settings){
+		"remote DNS": func(s *models.Settings) { s.RemoteDNS = "ftp://1.1.1.1" },
+		"direct DNS": func(s *models.Settings) { s.DirectDNS = "1.1.1.1:99999" },
+		"MTU":        func(s *models.Settings) { s.MTU = 100 },
+	} {
+		bad := s
+		change(&bad)
+		if a.SaveSettings(bad) == nil {
+			t.Errorf("bad %s accepted", name)
+		}
+	}
+	good := s
+	good.RemoteDNS, good.DirectDNS, good.MTU = "quic://dns.adguard-dns.com", "local", 1280
+	if err := a.SaveSettings(good); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestRefreshListsKeepsChangesMadeMeanwhile(t *testing.T) {
+	a := newTestApp(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The user adds one list and deletes another while the download is running
+		if _, err := a.CreateManualList("mine", "proxy", "example.org"); err != nil {
+			t.Error(err)
+		}
+		_ = a.DeleteCustomList("deleted")
+		_, _ = w.Write([]byte("example.com\n"))
+	}))
+	defer srv.Close()
+	_ = a.storage.SaveCustomLists([]models.CustomList{{ID: "remote", Name: "R", URL: srv.URL, Enabled: true}, {ID: "deleted", Name: "D"}})
+
+	if n, err := a.RefreshAllCustomLists(); err != nil || n != 1 {
+		t.Fatalf("updated %d, err %v", n, err)
+	}
+	lists := a.storage.LoadCustomLists()
+	if len(lists) != 2 || lists[0].ID != "remote" || len(lists[0].Domains) != 1 || lists[1].Name != "mine" {
+		t.Errorf("unexpected lists: %+v", lists)
+	}
+}
+
+func TestInstallCopy(t *testing.T) {
+	src, dir := filepath.Join(t.TempDir(), "setup.exe"), t.TempDir()
+	write := func(content string) {
+		if err := os.WriteFile(src, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	install := func(version string) string {
+		dst, err := installCopy(src, dir, version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := os.ReadFile(dst)
+		return string(data)
+	}
+	write("one")
+	if got := install("v1.2.6"); got != "one" {
+		t.Errorf("first install: %q", got)
+	}
+	write("two")
+	if got := install("v1.2.7"); got != "two" {
+		t.Errorf("update: %q", got)
+	}
+	write("one")
+	if got := install("v1.2.6"); got != "two" {
+		t.Errorf("an older program replaced a newer copy: %q", got)
+	}
+}
+
+func TestReconnectStopsWhenUserDisconnected(t *testing.T) {
+	a := newTestApp(t)
+	old := reconnectDelays
+	reconnectDelays = []time.Duration{time.Millisecond}
+	defer func() { reconnectDelays = old }()
+	done := make(chan struct{})
+	go func() { a.reconnect(0); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reconnect must stop when the user does not want the VPN")
+	}
+	if a.lastStart != (time.Time{}) {
+		t.Error("the VPN was started")
+	}
+}
+
+func TestReconnectGivesUpWithoutKillSwitch(t *testing.T) {
+	a := newTestApp(t) // no nodes: every attempt fails
+	a.wantVPN = true
+	old := reconnectDelays
+	reconnectDelays = []time.Duration{time.Millisecond, time.Millisecond}
+	defer func() { reconnectDelays = old }()
+	done := make(chan struct{})
+	go func() { a.reconnect(0); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reconnect never gave up")
+	}
+	if a.wantVPN {
+		t.Error("the state must show that the VPN is off")
 	}
 }
