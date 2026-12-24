@@ -1112,8 +1112,7 @@ function refreshGraphColors() {
   const cs = getComputedStyle(document.documentElement);
   cachedGraphColors = {
     down: cs.getPropertyValue('--success').trim() || '#00C853',
-    up: cs.getPropertyValue('--primary').trim() || '#D0BCFF',
-    upRgb: cs.getPropertyValue('--primary-rgb').trim() || '208, 188, 255',
+    up: cs.getPropertyValue('--accent-purple').trim() || '#D0BCFF',
   };
 }
 
@@ -1152,7 +1151,7 @@ function drawCanvasGraph() {
   const pointsCount = state.speedHistory.down.length;
   const step = w / (pointsCount - 1);
 
-  function renderLine(data, strokeColor, fillColor) {
+  function renderLine(data, color) {
     ctx.beginPath();
     ctx.moveTo(0, h);
 
@@ -1173,8 +1172,10 @@ function drawCanvasGraph() {
 
     ctx.lineTo(w, h);
     ctx.closePath();
-    ctx.fillStyle = fillColor;
+    ctx.fillStyle = color;
+    ctx.globalAlpha = 0.14;
     ctx.fill();
+    ctx.globalAlpha = 1;
 
     ctx.beginPath();
     data.forEach((val, idx) => {
@@ -1191,7 +1192,7 @@ function drawCanvasGraph() {
         ctx.bezierCurveTo(cpX1, prevY, cpX2, y, x, y);
       }
     });
-    ctx.strokeStyle = strokeColor;
+    ctx.strokeStyle = color;
     ctx.lineWidth = 2 * dpr;
     ctx.stroke();
   }
@@ -1199,8 +1200,8 @@ function drawCanvasGraph() {
   if (!cachedGraphColors) {
     refreshGraphColors();
   }
-  renderLine(state.speedHistory.down, cachedGraphColors.down, 'rgba(0, 200, 83, 0.15)');
-  renderLine(state.speedHistory.up, cachedGraphColors.up, `rgba(${cachedGraphColors.upRgb}, 0.12)`);
+  renderLine(state.speedHistory.down, cachedGraphColors.down);
+  renderLine(state.speedHistory.up, cachedGraphColors.up);
 }
 
 // Without this the graph stays stretched until the next update while the window is being resized
@@ -1208,6 +1209,75 @@ if (typeof ResizeObserver === 'function') {
   const graphWrap = document.querySelector('.chart-canvas-wrap');
   if (graphWrap) new ResizeObserver(() => drawCanvasGraph()).observe(graphWrap);
 }
+
+const THEME_GROUPS = [
+  { title: 'theme_group_light', themes: ['snow', 'sage', 'powder'] },
+  { title: 'theme_group_dark', themes: ['pine', 'baltic', 'amber', 'cherry', 'classic'] },
+  { title: 'theme_group_mono', themes: ['matte', 'gunmetal', 'oled', 'frost'] },
+];
+
+// Theme cards in the settings. data-theme on a preview applies that theme's palette to the preview only.
+function renderThemePicker() {
+  const picker = document.getElementById('theme-picker');
+  const input = document.getElementById('set-theme');
+  if (!picker || !input) return;
+  picker.innerHTML = THEME_GROUPS.map(group => `
+    <div class="theme-group-title">${t(group.title)}</div>
+    <div class="theme-group">
+      ${group.themes.map(name => `
+        <button type="button" class="theme-swatch" role="radio" data-value="${name}" aria-checked="${input.value === name}">
+          <span class="theme-preview" data-theme="${name}">
+            <span class="theme-preview-card">
+              <span class="theme-preview-line"></span>
+              <span class="theme-preview-line short"></span>
+            </span>
+            <span class="theme-preview-dots">
+              <span style="background: var(--primary-container)"></span>
+              <span style="background: var(--primary)"></span>
+              <span style="background: var(--accent-purple)"></span>
+              <span style="background: var(--success)"></span>
+            </span>
+          </span>
+          <span class="theme-name">${t(`theme_${name}`)}</span>
+        </button>
+      `).join('')}
+    </div>
+  `).join('');
+  picker.querySelectorAll('.theme-swatch').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (input.value === btn.dataset.value) return;
+      input.value = btn.dataset.value;
+      input.dispatchEvent(new Event('change'));
+    });
+  });
+  updateThemePicker();
+}
+
+// Marks the selected theme and shows it on the button in the settings
+function updateThemePicker() {
+  const name = document.getElementById('set-theme')?.value || 'classic';
+  document.querySelectorAll('.theme-swatch').forEach(btn => {
+    btn.setAttribute('aria-checked', String(btn.dataset.value === name));
+  });
+  const current = document.getElementById('theme-current');
+  if (current) {
+    current.innerHTML = `
+      <span class="theme-preview-dots" data-theme="${escapeHtml(name)}">
+        <span style="background: var(--primary-container)"></span>
+        <span style="background: var(--primary)"></span>
+        <span style="background: var(--accent-purple)"></span>
+      </span>
+      <span class="theme-name">${escapeHtml(t(`theme_${name}`))}</span>
+    `;
+  }
+}
+
+document.getElementById('btn-open-themes')?.addEventListener('click', () => {
+  document.getElementById('modal-themes')?.classList.add('open');
+});
+document.getElementById('btn-close-themes')?.addEventListener('click', () => {
+  document.getElementById('modal-themes')?.classList.remove('open');
+});
 
 function applyTheme(theme) {
   const tName = theme || 'classic';
@@ -1219,6 +1289,13 @@ function applyTheme(theme) {
   try {
     localStorage.setItem('vibe_theme', tName);
   } catch (_) {}
+  const themeInput = document.getElementById('set-theme');
+  if (themeInput) themeInput.value = tName;
+  if (document.querySelector('.theme-swatch')) {
+    updateThemePicker();
+  } else {
+    renderThemePicker();
+  }
   refreshGraphColors();
   if (state.activePage === 'dash') {
     drawCanvasGraph();
@@ -1556,9 +1633,9 @@ function renderCustomLists() {
   const container = document.getElementById('geo-lists-container');
   if (!state.customLists || state.customLists.length === 0) {
     container.innerHTML = `
-      <div style="background-color: rgba(255,255,255,0.02); border: 1px dashed rgba(255,255,255,0.08); border-radius: 12px; padding: 24px; text-align: center;">
-        <div style="font-size: 13px; font-weight: 700; color: #E6E1E5;">${t('no_custom_lists')}</div>
-        <div style="font-size: 11px; color: #948F99; margin-top: 4px;">${t('no_custom_lists_sub')}</div>
+      <div style="background-color: rgba(var(--ink-rgb), 0.02); border: 1px dashed rgba(var(--ink-rgb), 0.12); border-radius: 12px; padding: 24px; text-align: center;">
+        <div style="font-size: 13px; font-weight: 700; color: var(--on-surface);">${t('no_custom_lists')}</div>
+        <div style="font-size: 11px; color: var(--on-surface-muted); margin-top: 4px;">${t('no_custom_lists_sub')}</div>
       </div>
     `;
     return;
@@ -2663,7 +2740,7 @@ async function loadSubsList() {
       countBadge.textContent = subs.length;
     }
     if (subs.length === 0) {
-      container.innerHTML = `<div style="padding: 18px 12px; text-align: center; color: #7d778a; font-size: 12px;">${tr('Нет добавленных подписок', 'No subscriptions yet')}</div>`;
+      container.innerHTML = `<div style="padding: 18px 12px; text-align: center; color: var(--on-surface-muted); font-size: 12px;">${tr('Нет добавленных подписок', 'No subscriptions yet')}</div>`;
       return;
     }
     container.innerHTML = '';
@@ -2684,10 +2761,10 @@ async function loadSubsList() {
       row.innerHTML = `
         <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px;">
           <div style="display: flex; align-items: center; gap: 8px;">
-            <span style="font-weight: 600; color: #f0ecf6; font-size: 13px;">${escapeHtml(s.name)}</span>
+            <span style="font-weight: 600; color: var(--on-surface); font-size: 13px;">${escapeHtml(s.name)}</span>
             <span class="badge-nodes">${s.count} ${getNodesWord(s.count)}</span>
           </div>
-          <div style="font-size: 11px; color: #8e8a99; font-family: monospace; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">${escapeHtml(s.url)}</div>
+          <div style="font-size: 11px; color: var(--on-surface-muted); font-family: monospace; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">${escapeHtml(s.url)}</div>
         </div>
         <div style="display: flex; gap: 6px; align-items: center; margin-left: 10px;">
           <button class="sub-action-btn btn-refresh-sub" title="${tr('Обновить подписку', 'Update the subscription')}">
@@ -2942,6 +3019,7 @@ async function loadSettingsPage() {
     const setThemeEl = document.getElementById('set-theme');
     if (setThemeEl) {
       setThemeEl.value = state.settings.theme || 'classic';
+      updateThemePicker();
     }
     document.getElementById('set-bypass-lan').checked = !!state.settings.bypass_lan;
     document.getElementById('set-strict-route').checked = !!state.settings.strict_route;
@@ -3029,6 +3107,7 @@ document.getElementById('btn-save-settings').addEventListener('click', async () 
     updatePrivacyBlurUI();
     updateWarpHeroBadge();
     updateAdminStatus();
+    renderThemePicker();
     showToast(t('toast_settings_saved'));
   } catch (err) {
     showToast(`${t('settings_error_save')}: ${err}`, 6000);
@@ -3681,6 +3760,7 @@ async function initApp() {
         updatePrivacyBlurUI();
         updateWarpHeroBadge();
         updateAdminStatus();
+        renderThemePicker();
         try {
           await SaveSettings(state.settings);
           showToast(t('toast_lang_changed'));
@@ -3895,7 +3975,7 @@ function formatReleaseNotes(raw, lang) {
     return `<ul class="update-notes-list">${items.join('')}</ul>`;
   }
 
-  return `<div style="font-size: 13px; color: #cbd5e1; line-height: 1.5;">${escapeHtml(text).replace(/\n/g, '<br/>')}</div>`;
+  return `<div style="font-size: 13px; color: var(--on-surface-variant); line-height: 1.5;">${escapeHtml(text).replace(/\n/g, '<br/>')}</div>`;
 }
 
 function openUpdateModalWithInfo(info) {

@@ -223,7 +223,7 @@ func main() {
 		MinHeight:        720,
 		Frameless:        true,
 		StartHidden:      isAutoStart,
-		BackgroundColour: &options.RGBA{R: 20, G: 18, B: 24, A: 255},
+		BackgroundColour: themeBackground(app.storage.LoadSettings().Theme),
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},

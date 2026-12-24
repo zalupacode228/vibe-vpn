@@ -583,13 +583,10 @@
               <div class="setting-label" data-i18n="settings_theme_label">Тема оформления</div>
               <div class="setting-desc" data-i18n="settings_theme_desc">Меняет палитру интерфейса, иконку окна и значок в системном трее</div>
             </div>
-            <select id="set-theme" class="setting-select">
-              <option value="classic" data-i18n="theme_classic">Классическая</option>
-              <option value="matte">Pure Matte Monochrome</option>
-              <option value="gunmetal">Gunmetal Minimal</option>
-              <option value="oled">Pitch Black OLED</option>
-              <option value="frost">Obsidian Frost</option>
-            </select>
+            <button id="btn-open-themes" type="button" class="setting-select theme-open-btn" aria-haspopup="dialog">
+              <span id="theme-current" class="theme-current"></span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8.59 16.59L13.17 12 8.59 7.41 10 6l6 6-6 6-1.41-1.41z"/></svg>
+            </button>
           </div>
         </div>
 
@@ -1136,7 +1133,7 @@
           <div class="form-group geo-rules-group">
             <label id="edit-geo-content-label" class="form-label" for="input-edit-geo-content"></label>
             <textarea id="input-edit-geo-content" class="form-input geo-edit-scroll" rows="10" spellcheck="false" wrap="off" style="padding: 10px 12px; line-height: 1.5; resize: none; font-family: Consolas, monospace; font-size: 12px; white-space: pre;" placeholder="example.com&#10;1.2.3.4&#10;10.0.0.0/8&#10;# comment"></textarea>
-            <div id="edit-geo-line-count" style="font-size: 11px; color: #948F99; margin-top: 4px;"></div>
+            <div id="edit-geo-line-count" style="font-size: 11px; color: var(--on-surface-muted); margin-top: 4px;"></div>
           </div>
         </div>
       </div>
@@ -1145,6 +1142,20 @@
         <button id="btn-cancel-edit-geo" class="btn-pill" data-i18n="btn_cancel">Отмена</button>
         <button id="btn-save-edit-geo" class="btn-pill primary" data-i18n="btn_save_list">Сохранить</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Theme picker -->
+  <div id="modal-themes" class="modal-overlay">
+    <div class="modal-card modal-card-themes" role="dialog" aria-modal="true" aria-labelledby="modal-themes-title">
+      <div class="modal-header">
+        <h3 id="modal-themes-title" class="modal-title" data-i18n="settings_theme_label">Тема оформления</h3>
+        <button id="btn-close-themes" class="modal-close-btn" title="Закрыть" data-i18n-title="title_close">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <input type="hidden" id="set-theme" value="classic"/>
+      <div id="theme-picker" class="theme-picker" role="radiogroup" aria-labelledby="modal-themes-title"></div>
     </div>
   </div>
 
@@ -1216,7 +1227,7 @@
         <!-- Dropzone -->
         <div id="qr-dropzone" class="qr-dropzone">
           <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" style="opacity: 0.5;"><path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z"/></svg>
-          <div style="font-size: 12px; font-weight: 500; color: var(--on-surface-variant);"><span data-i18n="qr_dropzone_lead">Перетащите файл сюда или нажмите</span> <kbd style="background: rgba(255,255,255,0.08); padding: 2px 6px; border-radius: 4px; font-family: monospace;">Ctrl+V</kbd></div>
+          <div style="font-size: 12px; font-weight: 500; color: var(--on-surface-variant);"><span data-i18n="qr_dropzone_lead">Перетащите файл сюда или нажмите</span> <kbd style="background: rgba(var(--ink-rgb), 0.08); padding: 2px 6px; border-radius: 4px; font-family: monospace;">Ctrl+V</kbd></div>
         </div>
 
         <!-- Result Box (Hidden by default) -->

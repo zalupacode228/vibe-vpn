@@ -497,6 +497,21 @@ func themeTint(theme string) *[3]byte {
 		return &[3]byte{255, 255, 255}
 	case "frost":
 		return &[3]byte{240, 246, 252}
+	// The taskbar may be dark or light, so light themes use a medium shade of their accent.
+	case "pine":
+		return &[3]byte{181, 205, 163}
+	case "baltic":
+		return &[3]byte{140, 195, 207}
+	case "amber":
+		return &[3]byte{233, 184, 114}
+	case "cherry":
+		return &[3]byte{232, 160, 166}
+	case "snow":
+		return &[3]byte{95, 158, 200}
+	case "sage":
+		return &[3]byte{132, 172, 134}
+	case "powder":
+		return &[3]byte{214, 132, 152}
 	default:
 		return nil
 	}

@@ -404,9 +404,7 @@ func (a *App) SaveSettings(settings models.Settings) error {
 	err := a.storage.SaveSettings(settings)
 	if err == nil {
 		if oldSettings.Theme != settings.Theme {
-			if tr := a.getTray(); tr != nil {
-				tr.SetTheme(settings.Theme)
-			}
+			a.applyNativeTheme(settings.Theme)
 		}
 		a.updateTrayStatus()
 		if oldSettings.RemoteDNS != settings.RemoteDNS ||
@@ -454,9 +452,7 @@ func (a *App) SetTheme(theme string) error {
 	if err := a.storage.UpdateSettings(func(s *models.Settings) { s.Theme = theme }); err != nil {
 		return err
 	}
-	if tr := a.getTray(); tr != nil {
-		tr.SetTheme(theme)
-	}
+	a.applyNativeTheme(theme)
 	return nil
 }
 
@@ -2478,9 +2474,7 @@ func (a *App) ImportProfile() (string, error) {
 		_ = syncAutostart(newSettings.AutoStart)
 	}
 	if oldSettings.Theme != newSettings.Theme {
-		if tr := a.getTray(); tr != nil {
-			tr.SetTheme(newSettings.Theme)
-		}
+		a.applyNativeTheme(newSettings.Theme)
 	}
 	a.updateTrayStatus()
 	if a.controller != nil && a.controller.IsRunning() {
