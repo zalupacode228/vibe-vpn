@@ -38,7 +38,7 @@ import (
 	"vibe-go/pkg/warp"
 )
 
-const AppVersion = "v1.2.6"
+const AppVersion = "v1.2.7"
 
 //go:embed assets/core/sing-box.exe.gz assets/core/wintun.dll assets/core/checksums.txt
 var embeddedCore embed.FS

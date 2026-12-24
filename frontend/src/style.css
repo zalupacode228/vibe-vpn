@@ -413,6 +413,7 @@ select {
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;
+  scrollbar-gutter: stable; /* pages with and without scrolling keep the same width */
   padding: 24px;
   background-color: var(--bg-surface);
 }
@@ -851,6 +852,8 @@ select {
 }
 
 .telemetry-mode-value-row .telemetry-val {
+  flex-shrink: 0;
+  max-width: 100%;
   font-size: 16px;
   line-height: 1.2;
   white-space: nowrap;
@@ -990,6 +993,7 @@ select {
   width: 100%;
   min-width: 330px;
   max-width: 400px;
+  overflow-y: auto;
   background-color: var(--bg-surface-low);
   border: 1px solid var(--outline-variant);
   border-radius: 14px;
@@ -1537,42 +1541,33 @@ select {
 /* Responsive Grid for Nodes View Action Bar */
 #page-nodes .action-bar {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 8px;
-  margin-bottom: 16px;
-}
-
-#page-nodes .action-bar #btn-ping-all {
-  grid-column: 1 / -1;
-}
-
-#page-nodes .action-bar #btn-open-warp {
-  grid-column: 1 / -1;
+  margin-bottom: 14px;
 }
 
 #page-nodes .action-bar .btn-pill {
   width: 100%;
   justify-content: center;
-  padding: 0 10px;
+  padding: 0 6px;
+  gap: 6px;
   font-size: 12px;
   height: 36px;
   white-space: nowrap;
 }
 
-@media (min-width: 580px) {
+/* All six buttons in one row, otherwise 3x2 */
+@media (min-width: 940px) {
   #page-nodes .action-bar {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 8px;
   }
-  #page-nodes .action-bar #btn-ping-all,
-  #page-nodes .action-bar #btn-open-warp {
-    grid-column: auto;
-  }
   #page-nodes .action-bar .btn-pill {
     width: auto;
     padding: 0 16px;
+    gap: 8px;
   }
 }
 
@@ -1961,14 +1956,15 @@ select {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  flex-shrink: 1;
+  flex: 0 1 auto;
 }
 
 .node-sub-name {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  flex-shrink: 2;
+  flex: 1 1 0; /* only the space left after the address */
+  min-width: 0;
   opacity: 0.75;
 }
 
@@ -2158,6 +2154,9 @@ select {
 }
 
 .geo-list-sub {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 11px;
   color: var(--on-surface-muted);
   margin-top: 2px;
@@ -2272,12 +2271,18 @@ select {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 20px;
   padding: 14px 0;
   border-bottom: 1px solid var(--outline-variant);
 }
 
+.setting-row > div:first-child {
+  min-width: 0;
+}
+
 .setting-row:last-child {
   border-bottom: none;
+  padding-bottom: 2px;
 }
 
 .setting-label {
@@ -2294,6 +2299,7 @@ select {
 
 .setting-input {
   width: 240px;
+  flex-shrink: 0;
   height: 36px;
   background-color: var(--bg-surface-container);
   border: 1px solid var(--outline-variant);
@@ -2312,6 +2318,7 @@ select {
 
 .setting-select {
   width: 240px;
+  flex-shrink: 0;
   height: 36px;
   background-color: var(--bg-surface-container);
   border: 1px solid var(--outline-variant);
@@ -2870,25 +2877,6 @@ textarea.form-input {
     padding: 2px 4px 2px 6px;
     font-size: 10px;
   }
-  .setting-row {
-    flex-wrap: wrap;
-    gap: 10px;
-  }
-  /* A switch stays on the right, wide fields go to the next line */
-  .setting-row:has(> .m3-switch) {
-    flex-wrap: nowrap;
-    gap: 16px;
-  }
-  .setting-ua-box {
-    width: 100%;
-    align-items: stretch !important;
-  }
-  .setting-ua-box .setting-input {
-    max-width: none;
-  }
-  .setting-ua-box .ua-presets-wrap {
-    justify-content: flex-start;
-  }
   .toast {
     left: 14px;
     right: 14px;
@@ -2896,19 +2884,70 @@ textarea.form-input {
     width: fit-content;
     margin: 0 auto;
   }
-  .setting-input,
-  .setting-select {
-    width: 100%;
-    max-width: 240px;
-  }
   .mode-grid {
-    grid-template-columns: 1fr;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .mode-card {
+    padding: 11px 13px;
+    gap: 3px;
+  }
+  .mode-card .badge-protocol {
+    display: none; /* does not fit next to the title in half of a narrow window */
+  }
+  .mode-title {
+    font-size: 13.5px;
+  }
+  .mode-desc {
+    font-size: 11.5px;
+  }
+  .search-input-wrap {
+    flex: 1 1 100%;
+  }
+  .geo-list-item {
+    padding: 0 12px;
+    gap: 10px;
+  }
+  .geo-badge {
+    width: 66px;
+    height: 24px;
+  }
+  .geo-list-actions {
+    gap: 2px;
+  }
+  .geo-list-actions .m3-switch {
+    margin-left: 6px;
+  }
+  .smart-card {
+    padding: 16px;
+    margin-bottom: 14px;
+  }
+  .card {
+    padding: 16px;
+    margin-bottom: 12px;
+  }
+  .sub-traffic-meta-row {
+    gap: 8px 16px;
+  }
+  .sub-meta-item:first-child {
+    flex: 1 1 100%;
+  }
+  #page-routing .action-bar {
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  #page-routing .action-bar .btn-pill {
+    flex: 1;
+    justify-content: center;
   }
   .hero-card {
     padding: 18px;
   }
   .hero-status-text {
-    font-size: 20px;
+    font-size: 19px;
+  }
+  .hero-status-row {
+    gap: 8px;
   }
   .power-btn {
     width: 60px;
@@ -2934,6 +2973,8 @@ textarea.form-input {
   transition: all 0.2s ease;
   background: rgba(255, 255, 255, 0.05);
   color: var(--on-surface-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
   pointer-events: auto;
   --wails-draggable: no-drag;
 }
@@ -4058,5 +4099,176 @@ textarea.form-input {
   .subtab-pane {
     animation: none !important;
     transition: none !important;
+  }
+}
+
+/* ==================== Window size adaptation ==================== */
+
+/* Settings rows follow the width of their card, not of the window: in a wide window the cards stand in two columns */
+#page-settings .card {
+  container-type: inline-size;
+}
+
+@container (max-width: 660px) {
+  .setting-ua-box,
+  .setting-hwid-box {
+    flex: 1 1 100%;
+    align-items: stretch !important;
+  }
+  .setting-ua-box .ua-presets-wrap {
+    justify-content: flex-start;
+  }
+  .setting-hwid-box {
+    align-items: center !important;
+  }
+}
+
+@container (max-width: 460px) {
+  .setting-row {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  /* A switch stays on the right, fields take the whole next line */
+  .setting-row:has(> .m3-switch) {
+    flex-wrap: nowrap;
+    gap: 16px;
+  }
+  .setting-input,
+  .setting-select {
+    width: 100%;
+  }
+  .setting-hwid-box .setting-input {
+    min-width: 0 !important;
+  }
+}
+
+@media (max-width: 860px) {
+  .telemetry-mode-subtitle {
+    display: none;
+  }
+}
+
+@media (max-width: 680px) {
+  .admin-badge-long {
+    display: none;
+  }
+}
+
+/* Lists take as many columns as fit */
+.process-list,
+.node-list,
+#connections-tree {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 500px), 1fr));
+  gap: 10px;
+  align-items: start;
+}
+
+#connections-tree .conn-group {
+  margin-bottom: 0;
+}
+
+.process-list > :not(.process-item),
+.node-list > :not(.node-item),
+#connections-tree > :not(.conn-group) {
+  grid-column: 1 / -1; /* "nothing here" messages */
+}
+
+/* Wide window: use the space instead of a narrow column in the middle */
+@media (min-width: 1200px) {
+  .page {
+    max-width: 1480px;
+  }
+
+  #page-dash.active {
+    display: grid;
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+    grid-template-rows: auto auto auto auto minmax(180px, 1fr);
+    grid-template-areas:
+      "banner banner"
+      "hero hero"
+      "stats sub"
+      "stats mode"
+      "chart chart";
+    column-gap: 16px;
+  }
+  #vpn-conflict-banner {
+    grid-area: banner;
+  }
+  #page-dash .hero-card {
+    grid-area: hero;
+  }
+  .telemetry-3a-stack {
+    display: contents;
+  }
+  .telemetry-split-card {
+    grid-area: stats;
+    margin-bottom: 16px;
+  }
+  .dash-sub-widget {
+    grid-area: sub;
+  }
+  .telemetry-mode-bar {
+    grid-area: mode;
+    margin-bottom: 16px;
+  }
+  .telemetry-mode-value-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0;
+  }
+  .telemetry-mode-subtitle {
+    max-width: 100%;
+  }
+  /* No subscription strip: the mode card takes its place too */
+  #page-dash:not(:has(> .dash-sub-widget[style*="flex"])) .telemetry-mode-bar {
+    grid-row: 3 / 5;
+  }
+  .chart-card {
+    grid-area: chart;
+  }
+
+  .mode-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .mode-card-header {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+
+  #subtab-geo.active {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
+    gap: 16px;
+    align-items: start;
+  }
+
+  #page-settings.active {
+    columns: 2;
+    column-gap: 16px;
+  }
+  #page-settings .page-header {
+    column-span: all;
+  }
+  #page-settings .card {
+    break-inside: avoid;
+  }
+}
+
+@media (min-width: 1200px) and (max-width: 1500px) {
+  .mode-card .badge-protocol {
+    display: none; /* four cards in a row leave no space next to the title */
+  }
+}
+
+@media (min-width: 1800px) {
+  .page {
+    max-width: 1720px;
+  }
+}
+
+@media (min-width: 2300px) {
+  .page {
+    max-width: 2100px;
   }
 }

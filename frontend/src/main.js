@@ -932,7 +932,7 @@ async function updateAdminStatus(preloadedAdmin) {
       badge.onclick = null;
     } else {
       badge.className = 'titlebar-admin-badge not-admin';
-      badge.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm1 14h-2v-2h2v2zm0-4h-2V7h2v4z"/></svg> ${tr('Запустить как Admin', 'Run as admin')}`;
+      badge.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm1 14h-2v-2h2v2zm0-4h-2V7h2v4z"/></svg> <span><span class="admin-badge-long">${tr('Запустить как', 'Run as')} </span>Admin</span>`;
       badge.title = tr('Нажмите для перезапуска с правами администратора (UAC)', 'Click to restart with administrator rights (UAC)');
       badge.onclick = async () => {
         try {
@@ -1203,6 +1203,12 @@ function drawCanvasGraph() {
   renderLine(state.speedHistory.up, cachedGraphColors.up, `rgba(${cachedGraphColors.upRgb}, 0.12)`);
 }
 
+// Without this the graph stays stretched until the next update while the window is being resized
+if (typeof ResizeObserver === 'function') {
+  const graphWrap = document.querySelector('.chart-canvas-wrap');
+  if (graphWrap) new ResizeObserver(() => drawCanvasGraph()).observe(graphWrap);
+}
+
 function applyTheme(theme) {
   const tName = theme || 'classic';
   if (tName === 'classic') {
@@ -1410,6 +1416,7 @@ function openQuickModeDropdown() {
   if (!quickModeDropdown) return;
   updateQuickModeCardUI(state.settings.split_mode);
   quickModeDropdown.classList.remove('drop-up');
+  quickModeDropdown.style.maxHeight = '';
   quickModeDropdown.style.display = 'block';
 
   if (quickModeCard) {
@@ -1422,9 +1429,10 @@ function openQuickModeDropdown() {
       : window.innerHeight;
     const spaceBelow = bottomLimit - cardRect.bottom - 12;
     const spaceAbove = cardRect.top - 52;
-    if (spaceBelow < dropHeight && spaceAbove > spaceBelow) {
-      quickModeDropdown.classList.add('drop-up');
-    }
+    const dropUp = spaceBelow < dropHeight && spaceAbove > spaceBelow;
+    quickModeDropdown.classList.toggle('drop-up', dropUp);
+    // In a low window the menu scrolls instead of going past the edge
+    quickModeDropdown.style.maxHeight = `${Math.max(160, dropUp ? spaceAbove : spaceBelow)}px`;
   }
 }
 
